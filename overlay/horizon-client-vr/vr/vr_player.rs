@@ -337,6 +337,8 @@ pub(super) fn visor_click_hand(previous: [bool; 2], pressed: [bool; 2]) -> Optio
 #[test]
 fn vr_visor_two_handed_click_keeps_active_hand_until_new_press() {
     assert_eq!(visor_click_hand([false; 2], [true, false]), Some(super::Hand::Off));
+    assert_eq!(visor_click_hand([false; 2], [false, true]), Some(super::Hand::Main));
+    assert_eq!(visor_click_hand([false; 2], [true, true]), None);
     assert_eq!(visor_click_hand([true; 2], [false, true]), None);
     assert_eq!(visor_click_hand([true, false], [true; 2]), None);
 }

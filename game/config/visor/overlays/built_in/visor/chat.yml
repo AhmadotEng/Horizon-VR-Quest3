@@ -1,0 +1,21 @@
+VISIBILITY:
+  visible: true
+POSE:
+  tick: true
+  position:
+    type: HMD
+    offset:
+      x: 0.392
+      y: 0.214
+      z: -1.706
+  rotation:
+    type: HMD
+    aim: false
+    quaternion:
+      x: 0
+      y: 0
+      z: 0
+      w: 1
+  scale: 1.2
+MISC:
+  update_options: TICK

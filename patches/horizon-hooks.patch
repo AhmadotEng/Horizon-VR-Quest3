@@ -7429,15 +7429,16 @@ index f8d6ce9491..b0d6aa7aab 100644
          assert!(!fullbright_held(Some(false), true));
      }
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 026382e953..16de430821 100644
+index 026382e953..ca498a87b4 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
-@@ -376,7 +376,11 @@ impl Game<'_> {
+@@ -376,7 +376,12 @@ impl Game<'_> {
  
      /// Once per loop iteration: read the pads and act on button changes.
      pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
 -        self.pad.virtual_input = self.pad.injected != PadState::default();
 +        // VR: menus on the floating panel, clicked with the laser.
++        let was_in_menu = self.pad_in_menu();
 +        self.vr_gui_frame(event_loop);
 +        // The VR controllers count as a virtual pad: the window may not have focus in the headset.
 +        self.pad.virtual_input =
@@ -7445,14 +7446,21 @@ index 026382e953..16de430821 100644
          let context = self.pad_context();
          if let Some(old) = self.pad.context.filter(|old| *old != context) {
              if old.screen != context.screen {
-@@ -431,7 +435,16 @@ impl Game<'_> {
+@@ -431,7 +436,23 @@ impl Game<'_> {
          }
          self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
          self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
 -        let mut state = hardware.merge(&self.pad.injected);
-+        let vr = vr_pad(self.player.as_ref().is_some_and(|p| p.moving_slowly()));
++        let (mut vr, visor_clicks) = vr_pad(self.player.as_ref().is_some_and(|p| p.moving_slowly()));
++        let in_menu = self.pad_in_menu();
++        if was_in_menu && !in_menu {
++            vr.set(Button::Start, false);
++        } else if !was_in_menu && in_menu {
++            vr.set(Button::South, false);
++            vr.set(Button::East, false);
++        }
 +        // MouseClickHandler.processGame switches only when a single hand clicks.
-+        let pressed = vr.triggers.map(|trigger| trigger > 0.5);
++        let pressed = visor_clicks;
 +        let previous = std::mem::replace(&mut self.visor_click_triggers, pressed);
 +        if self.screen == Screen::Playing && self.pad_focused() && !horizon_vr::gui_open()
 +            && let Some(hand) = super::vr_player::visor_click_hand(previous, pressed)
@@ -7463,7 +7471,7 @@ index 026382e953..16de430821 100644
          let activity = self.pad.activity.observe(&state, &self.settings.controller);
          for (i, (stick, deadzone)) in [
              (&mut state.left, self.settings.controller.move_deadzone),
-@@ -619,6 +632,11 @@ impl Game<'_> {
+@@ -619,6 +640,11 @@ impl Game<'_> {
                  return Ok(());
              }
          } else if button == Button::Start {
@@ -7475,7 +7483,7 @@ index 026382e953..16de430821 100644
              return if down { self.pad_back() } else { Ok(()) };
          }
          // Releases always reach the mappings, so nothing stays held when a
-@@ -811,7 +829,16 @@ impl Game<'_> {
+@@ -811,7 +837,16 @@ impl Game<'_> {
          {
              return None;
          }
@@ -7493,7 +7501,7 @@ index 026382e953..16de430821 100644
      }
  
      /// The right stick turns the view, once per frame (`Entity.turn`).
-@@ -1022,3 +1049,146 @@ impl Game<'_> {
+@@ -1022,3 +1057,154 @@ impl Game<'_> {
          }
      }
  }
@@ -7543,10 +7551,10 @@ index 026382e953..16de430821 100644
 +
 +/// The VR controllers (`horizon_vr::pad`) as a pad's state; at rest while VR is off. `slow`:
 +/// `LocalPlayer.isMovingSlowly`.
-+fn vr_pad(slow: bool) -> PadState {
++fn vr_pad(slow: bool) -> (PadState, [bool; 2]) {
 +    let Some(vr) = horizon_vr::pad() else {
 +        *VISOR_KEYS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-+        return PadState::default();
++        return (PadState::default(), [false; 2]);
 +    };
 +    // A trigger a tracker took (the bow's draw, a hand's touch) neither attacks nor uses.
 +    let mut taken = super::vr_trackers::vr_taken_triggers();
@@ -7605,7 +7613,15 @@ index 026382e953..16de430821 100644
 +    // clicks (South, West) use, `jump` (East) jumps, `menu` is Start, `shift` the right stick's
 +    // click, `sprint` the left's, the hotbars the grips; no radial and no inventory key.
 +    if vs.visor && !menu {
-+        state.triggers[0] = if (vr.south || vr.west) && !horizon_vr::cursor_taken()[1] { 1.0 } else { 0.0 };
++        let cursor_taken = horizon_vr::cursor_taken();
++        let two_handed = super::vr_hotbar::two_handed();
++        let left_main = triggers[1] > 0.5 && !cursor_taken[0];
++        let left_off = triggers[0] > 0.5 && !cursor_taken[0];
++        let right_main = vr.south && !cursor_taken[1];
++        let right_off = vr.west && !cursor_taken[1];
++        let hand_clicks = [left_off || right_off, left_main || right_main];
++        state.triggers[0] = if right_main || right_off { 1.0 } else { 0.0 };
++        state.triggers[1] = if left_main || (two_handed && left_off) { 1.0 } else { 0.0 };
 +        for (button, down) in [
 +            (Button::South, vr.east),
 +            (Button::LeftBumper, false),
@@ -7617,7 +7633,7 @@ index 026382e953..16de430821 100644
 +        ] {
 +            state.set(button, down);
 +        }
-+        return state;
++        return (state, hand_clicks);
 +    }
 +    for (button, down) in [
 +        // Visor's South and West are right clicks, the laser's on a menu (`vr_gui_frame`).
@@ -7638,10 +7654,10 @@ index 026382e953..16de430821 100644
 +    ] {
 +        state.set(button, down);
 +    }
-+    state
++    (state, [false; 2])
 +}
 diff --git a/crates/horizon-client/src/game/interface/pad_menu.rs b/crates/horizon-client/src/game/interface/pad_menu.rs
-index df497fd3ec..e94a396356 100644
+index df497fd3ec..6c62e3f2c0 100644
 --- a/crates/horizon-client/src/game/interface/pad_menu.rs
 +++ b/crates/horizon-client/src/game/interface/pad_menu.rs
 @@ -33,6 +33,10 @@ use horizon_client::{
@@ -7756,7 +7772,7 @@ index df497fd3ec..e94a396356 100644
          } else if self.screen == Screen::DebugOptions {
              match text {
                  Some(t) => self.debug_options_type(t),
-@@ -2243,6 +2291,198 @@ impl Game<'_> {
+@@ -2243,6 +2291,208 @@ impl Game<'_> {
          }
      }
  
@@ -7822,9 +7838,19 @@ index df497fd3ec..e94a396356 100644
 +        match event {
 +            Event::Mapping { key, down } => {
 +                if down && self.mod_mappings_screen_open() {
-+                    // The click counts all the same: `handleKeybinds` takes it once the screen
-+                    // closes (`visor_late_clicks`).
-+                    LATE_CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push((self.screen, key));
++                    if key == "key.inventory" {
++                        if !self.pad_has_typing_screen()
++                            && !self.visor_box_typing()
++                            && (self.screen == Screen::Inventory || self.container.is_some())
++                            && let Err(e) = self.pad_back()
++                        {
++                            log::warn!("Horizon VR: close inventory: {e}");
++                        }
++                    } else {
++                        // The click counts all the same: `handleKeybinds` takes it once the screen
++                        // closes (`visor_late_clicks`).
++                        LATE_CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push((self.screen, key));
++                    }
 +                } else {
 +                    self.visor_mapping(&key, down);
 +                }
@@ -7955,7 +7981,7 @@ index df497fd3ec..e94a396356 100644
      /// Done over a field of many lines: what the screen's own Done button does (a book and
      /// quill saves and closes, a sign closes and sends its text); a dialog's input has none, so
      /// the keyboard closes. Never a new line: that's the New Line key.
-@@ -2268,6 +2508,21 @@ impl Game<'_> {
+@@ -2268,6 +2518,21 @@ impl Game<'_> {
      pub(super) fn draw_pad_cursor(&self, batch: &mut HudBatch) {
          widgets::set_action_glyphs(self.pad_action_glyphs_on());
          widgets::set_action_screen(self.key_screen());
@@ -7977,7 +8003,7 @@ index df497fd3ec..e94a396356 100644
          if !self.pad_in_menu() {
              return;
          }
-@@ -2327,6 +2582,65 @@ impl Game<'_> {
+@@ -2327,6 +2592,65 @@ impl Game<'_> {
      }
  }
  
@@ -8043,7 +8069,7 @@ index df497fd3ec..e94a396356 100644
  /// Whether the keyboard opens by itself over chat or a sign: the pad is in
  /// use and the screen has been open for a few polls, and it is neither
  /// open nor dismissed already. Independent of the menu mode.
-@@ -2355,6 +2669,18 @@ pub(super) fn another_screen_is_front(shown: &mut u64, front: u64) -> bool {
+@@ -2355,6 +2679,18 @@ pub(super) fn another_screen_is_front(shown: &mut u64, front: u64) -> bool {
      std::mem::replace(shown, front) != front
  }
  
@@ -8062,7 +8088,7 @@ index df497fd3ec..e94a396356 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2489,3 +2815,262 @@ mod tests {
+@@ -2489,3 +2825,262 @@ mod tests {
          assert!(!field_at(&[], (5.0, 5.0)));
      }
  }

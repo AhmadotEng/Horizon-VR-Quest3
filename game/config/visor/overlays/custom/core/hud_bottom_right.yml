@@ -1,0 +1,29 @@
+template: hud
+IDENTITY:
+  name: 'HUD bottom right'
+VISIBILITY:
+  visible: true
+POSE:
+  tick: true
+  position:
+    type: MAIN_HAND
+    offset:
+      x: -0.062125
+      y: 0
+      z: 0.250377
+  rotation:
+    type: MAIN_HAND
+    aim: false
+    quaternion:
+      x: -0.0039494867
+      y: -0.7002336
+      z: 0.0057066763
+      w: 0.7138801
+  scale: 0.09464324
+SCREEN_REGION:
+  region_x: 1330
+  region_y: 700
+  region_width: 590
+  region_height: 380
+GENERAL:
+  is_hud_layer: false

@@ -1,0 +1,763 @@
+{
+  "bindings": {
+    "HP_MIXED_REALITY": {
+      "key_modifiers_active": false
+    },
+    "OCULUS_TOUCH": {
+      "key_modifiers_active": false
+    },
+    "STEAM_FRAME": {
+      "key_modifiers_active": false
+    },
+    "VALVE_INDEX": {
+      "key_modifiers_active": false
+    },
+    "VIVE": {
+      "key_modifiers_active": false
+    },
+    "VIVE_COSMOS": {
+      "key_modifiers_active": false
+    },
+    "WINDOWS_MOTION": {
+      "key_modifiers_active": false
+    },
+    "left_handed": {
+      "HP_MIXED_REALITY": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.b"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.menu.left"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.menu.right"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.x"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.left"
+          }
+        }
+      },
+      "OCULUS_TOUCH": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.b"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.x"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.left"
+          }
+        }
+      },
+      "STEAM_FRAME": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.menu"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.left"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.right"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.dpad.down"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.left"
+          }
+        }
+      },
+      "VALVE_INDEX": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.a.right"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.grip.force.left"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.grip.force.right"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.b.left"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.b.right"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.left"
+          }
+        }
+      },
+      "VIVE": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.menu.right"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.grip.left"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.grip.right"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.trackpad.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.trackpad.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.trackpad.right"
+          }
+        }
+      },
+      "VIVE_COSMOS": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.b"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.left"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.right"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.x"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.left"
+          }
+        }
+      },
+      "WINDOWS_MOTION": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.menu.right"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.grip.left"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.grip.right"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.left"
+          }
+        }
+      }
+    },
+    "right_handed": {
+      "HP_MIXED_REALITY": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.y"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.menu.right"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.menu.left"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.x"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.right"
+          }
+        }
+      },
+      "OCULUS_TOUCH": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "button.y"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.b"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.x"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.right"
+          }
+        }
+      },
+      "STEAM_FRAME": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.view"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.right"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.left"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.dpad.down"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.right"
+          }
+        }
+      },
+      "VALVE_INDEX": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.a.left"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.grip.force.right"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.grip.force.left"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.b.right"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.b.left"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.right"
+          }
+        }
+      },
+      "VIVE": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.menu.left"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.grip.right"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.grip.left"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.trackpad.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.trackpad.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.trackpad.left"
+          }
+        }
+      },
+      "VIVE_COSMOS": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.y"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.right"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.shoulder.left"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.a"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.x"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.right"
+          }
+        }
+      },
+      "WINDOWS_MOTION": {
+        "actions": {
+          "close_inventory": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "menu": {
+            "key_modifier": "OFF",
+            "path": "button.menu.left"
+          },
+          "mouse_left_main": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.right"
+          },
+          "mouse_left_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.trigger.left"
+          },
+          "mouse_middle_main": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_middle_offhand": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "mouse_right_main": {
+            "key_modifier": "OFF",
+            "path": "button.grip.right"
+          },
+          "mouse_right_offhand": {
+            "key_modifier": "OFF",
+            "path": "button.grip.left"
+          },
+          "mouse_scroll_main": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.right"
+          },
+          "mouse_scroll_offhand": {
+            "key_modifier": "OFF",
+            "path": "vec2.thumbstick.left"
+          },
+          "screenshot": {
+            "key_modifier": "OFF",
+            "path": "null"
+          },
+          "shift": {
+            "key_modifier": "OFF",
+            "path": "button.thumbstick.right"
+          }
+        }
+      }
+    }
+  },
+  "custom_actions": {
+    "close_inventory": {
+      "mc_key": "key.inventory",
+      "name": "Close Inventory"
+    }
+  }
+}

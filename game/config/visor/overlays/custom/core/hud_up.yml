@@ -1,0 +1,29 @@
+template: hud
+IDENTITY:
+  name: 'HUD up'
+VISIBILITY:
+  visible: true
+POSE:
+  tick: true
+  position:
+    type: OFFHAND
+    offset:
+      x: -0.002988
+      y: 0.0646
+      z: 0.15578
+  rotation:
+    type: OFFHAND
+    aim: false
+    quaternion:
+      x: -0.49044427
+      y: 0.49669525
+      z: 0.511067
+      w: 0.50156635
+  scale: 0.235427
+SCREEN_REGION:
+  region_x: 0
+  region_y: 0
+  region_width: 1920
+  region_height: 702
+GENERAL:
+  is_hud_layer: false

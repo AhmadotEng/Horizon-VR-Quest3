@@ -1,0 +1,29 @@
+template: hud
+IDENTITY:
+  name: 'HUD health'
+VISIBILITY:
+  visible: true
+POSE:
+  tick: true
+  position:
+    type: OFFHAND
+    offset:
+      x: 0.06
+      y: 0
+      z: 0.124201
+  rotation:
+    type: OFFHAND
+    aim: false
+    quaternion:
+      x: 0.0050079436
+      y: 0.70487696
+      z: -0.0038578296
+      w: 0.7093015
+  scale: 0.16178
+SCREEN_REGION:
+  region_x: 592
+  region_y: 702
+  region_width: 735
+  region_height: 378
+GENERAL:
+  is_hud_layer: false
