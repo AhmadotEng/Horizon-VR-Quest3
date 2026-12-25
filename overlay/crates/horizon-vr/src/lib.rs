@@ -171,6 +171,222 @@ struct Running {
     menu: Option<(menu_scene::Renderer, menu_sky::MenuSky)>,
     photo: Option<Photo>,
     hand_draw: Option<HandDraw>,
+    /// Inline FXAA 3.11 pass blitting `eye_held` directly into OpenXR swapchain images.
+    eye_fxaa: Option<EyeFxaa>,
+}
+
+static FXAA_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Enables or disables inline FXAA 3.11 on VR eye swapchain submission.
+pub fn set_fxaa(on: bool) {
+    FXAA_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True while an OpenXR session is live (not desktop-only).
+pub fn vr_active() -> bool {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.active)
+}
+
+/// True while an OpenXR frame is open between `begin` and `end_frame`.
+pub fn has_open_frame() -> bool {
+    !screen_mode()
+        && RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.open.is_some())
+}
+
+/// Submits the current frame's finished VR eyes to OpenXR immediately after `queue.submit`
+/// on the same frame (eliminating 1-frame-late submission jitter).
+pub fn end_frame(device: &wgpu::Device, queue: &wgpu::Queue) {
+    if screen_mode() {
+        return;
+    }
+    let mut lock = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(run) = lock.as_mut() else {
+        return;
+    };
+    let Some(open) = run.open.take() else {
+        return;
+    };
+    if let Err(e) = run.end_eyes(device, queue, open) {
+        broke(e);
+        *lock = None;
+    }
+}
+
+const EYE_FXAA_WGSL: &str = r#"
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_sampler: sampler;
+
+struct PostOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex fn vs_post(@builtin(vertex_index) i: u32) -> PostOut {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: PostOut;
+    out.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2(p.x, 1.0 - p.y);
+    return out;
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+fn srgb_to_linear_ch(x: f32) -> f32 {
+    let c = max(x, 0.0);
+    if c <= 0.04045 {
+        return c / 12.92;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
+    return vec3(srgb_to_linear_ch(rgb.r), srgb_to_linear_ch(rgb.g), srgb_to_linear_ch(rgb.b));
+}
+
+fn fxaa_core(uv: vec2<f32>) -> vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(src_tex));
+    let centre = textureSampleLevel(src_tex, src_sampler, uv, 0.0);
+    let rgb_m = centre.rgb;
+    let nw = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(-0.5, -0.5) * texel, 0.0).rgb);
+    let ne = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(0.5, -0.5) * texel, 0.0).rgb);
+    let sw = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(-0.5, 0.5) * texel, 0.0).rgb);
+    let se = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(0.5, 0.5) * texel, 0.0).rgb);
+    let m = luma(rgb_m);
+    let lo = min(m, min(min(nw, ne), min(sw, se)));
+    let hi = max(m, max(max(nw, ne), max(sw, se)));
+    if hi - lo < max(0.0312, hi * 0.125) {
+        return centre;
+    }
+    var dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+    let reduce = max((nw + ne + sw + se) * 0.25 * 0.125, 1.0 / 128.0);
+    let scale = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * scale, vec2(-8.0), vec2(8.0)) * texel;
+    let a = 0.5 * (textureSampleLevel(src_tex, src_sampler, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb
+        + textureSampleLevel(src_tex, src_sampler, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+    let b = a * 0.5 + 0.25 * (textureSampleLevel(src_tex, src_sampler, uv - dir * 0.5, 0.0).rgb
+        + textureSampleLevel(src_tex, src_sampler, uv + dir * 0.5, 0.0).rgb);
+    let lb = luma(b);
+    if lb < lo || lb > hi {
+        return vec4(a, centre.a);
+    }
+    return vec4(b, centre.a);
+}
+
+@fragment fn fs_fxaa(in: PostOut) -> @location(0) vec4<f32> {
+    return fxaa_core(in.uv);
+}
+
+@fragment fn fs_fxaa_to_srgb(in: PostOut) -> @location(0) vec4<f32> {
+    let c = fxaa_core(in.uv);
+    return vec4(srgb_to_linear(c.rgb), c.a);
+}
+"#;
+
+struct EyeFxaa {
+    src_format: wgpu::TextureFormat,
+    dst_format: wgpu::TextureFormat,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl EyeFxaa {
+    fn new(device: &wgpu::Device, src_format: wgpu::TextureFormat, dst_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Horizon VR Eye FXAA"),
+            source: wgpu::ShaderSource::Wgsl(EYE_FXAA_WGSL.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Horizon VR Eye FXAA layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Horizon VR Eye FXAA sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Horizon VR Eye FXAA pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let decode_srgb = !src_format.is_srgb() && dst_format.is_srgb();
+        let entry = if decode_srgb { "fs_fxaa_to_srgb" } else { "fs_fxaa" };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Horizon VR Eye FXAA pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_post"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: dst_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { src_format, dst_format, layout, sampler, pipeline }
+    }
+
+    fn draw(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, src: &wgpu::Texture, dst: &wgpu::Texture) {
+        let src_view = src.create_view(&Default::default());
+        let dst_view = dst.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Horizon VR Eye FXAA group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Horizon VR Eye FXAA"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 /// An OpenXR frame begun for the eyes, ended at the next frame with the views drawn for it.
@@ -730,6 +946,7 @@ fn begin_session(start: Start, device: &wgpu::Device) -> Result<Running, String>
         menu: None,
         photo: None,
         hand_draw: None,
+        eye_fxaa: None,
     })
 }
 
@@ -3768,10 +3985,20 @@ impl RoomState {
     fn now(&self) -> Room {
         let t = (self.at.elapsed().as_secs_f64() / 0.05).clamp(0.0, 1.0);
         let lerp = |a: f64, b: f64| a + (b - a) * t;
+        // Smooth-turn increments (< 15 deg per tick) interpolate continuously to avoid 20 Hz judder;
+        // deliberate snap turns (>= 15 deg) snap cleanly as Vivecraft expects.
+        let mut drot = (self.to.rotation - self.from.rotation).rem_euclid(std::f32::consts::TAU);
+        if drot > std::f32::consts::PI {
+            drot -= std::f32::consts::TAU;
+        }
+        let rotation = if drot.abs() < 15.0_f32.to_radians() {
+            self.from.rotation + drot * t as f32
+        } else {
+            self.to.rotation
+        };
         Room {
             origin: std::array::from_fn(|i| lerp(self.from.origin[i], self.to.origin[i])),
-            // Turns snap, as a 45 degree snap turn eases over one tick in Vivecraft.
-            rotation: self.to.rotation,
+            rotation,
             scale: lerp(f64::from(self.from.scale), f64::from(self.to.scale)) as f32,
         }
     }
@@ -4075,6 +4302,7 @@ impl Running {
                 .end(open.time, xr::EnvironmentBlendMode::OPAQUE, &[])
                 .map_err(|e| e.to_string());
         }
+        let use_fxaa = FXAA_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut indices = [0u32; 2];
         for k in 0..2 {
@@ -4092,11 +4320,23 @@ impl Running {
                 .swapchain
                 .wait_image(xr::Duration::INFINITE)
                 .map_err(|e| e.to_string())?;
-            encoder.copy_texture_to_texture(
-                held.as_image_copy(),
-                chain.images[indices[k] as usize].as_image_copy(),
-                held.size(),
-            );
+            let dst = &chain.images[indices[k] as usize];
+            if use_fxaa
+                && held.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
+                && dst.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            {
+                let (sf, df) = (held.format(), dst.format());
+                if self.eye_fxaa.as_ref().is_none_or(|f| f.src_format != sf || f.dst_format != df) {
+                    self.eye_fxaa = Some(EyeFxaa::new(device, sf, df));
+                }
+                self.eye_fxaa.as_ref().expect("made above").draw(device, &mut encoder, held, dst);
+            } else {
+                encoder.copy_texture_to_texture(
+                    held.as_image_copy(),
+                    dst.as_image_copy(),
+                    held.size(),
+                );
+            }
         }
         queue.submit([encoder.finish()]);
         for chain in self.eye_chains.iter_mut().flatten() {

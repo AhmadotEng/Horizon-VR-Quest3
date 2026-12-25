@@ -357,7 +357,7 @@ index f4473b19d1..6e8f94d6c2 100644
                  let key = if shapes.models.contains_key("lectern_book") {
                      "lectern_book"
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
-index f2b423b48e..1522c52dfd 100644
+index f2b423b48e..86af6706ee 100644
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
 @@ -499,6 +499,10 @@ mod pack_hand;
@@ -790,7 +790,21 @@ index f2b423b48e..1522c52dfd 100644
                  };
                  self.readback
                      .target(
-@@ -7843,6 +7915,11 @@ impl Renderer {
+@@ -7686,8 +7758,13 @@ impl Renderer {
+         // still switch GPU culling off.
+         let radius = (frame.detail_distance / 16.0) as i32;
+         let displaced = self.executor.is_some_and(|c| c.displacement);
++        #[cfg(feature = "vr")]
++        let skip_desktop_world = !frame.title && horizon_vr::panel_clear_wanted();
++        #[cfg(not(feature = "vr"))]
++        let skip_desktop_world = false;
+         let mut gpu_frame = self.gpu_culling.is_some()
+             && !frame.title
++            && !skip_desktop_world
+             && !pack_terrain
+             && shadow_view.is_none()
+             && mirror_plane.is_none()
+@@ -7843,6 +7920,11 @@ impl Renderer {
          crate::spans::time("world view visibility", || {
              self.walk_world_views(&mut encoder, frame, radius)
          });
@@ -802,7 +816,15 @@ index f2b423b48e..1522c52dfd 100644
          // A `shaders/` pack that draws the terrain, or its shadow, sees it as Iris does.
          let shaders_pack = !frame.title
              && self
-@@ -8538,6 +8615,22 @@ impl Renderer {
+@@ -7991,6 +8073,7 @@ impl Renderer {
+             .filter(|c| {
+                 self.cull_on
+                     && !frame.title
++                    && !skip_desktop_world
+                     && !pack_terrain
+                     && self.multi_draw
+                     // Occlusion is found from the camera, not the mirror's eye.
+@@ -8538,6 +8621,22 @@ impl Renderer {
                  skin.filter(|_| pack_skin),
                  (frame.entity_motion, frame.entity_motion_posed),
              );
@@ -825,10 +847,69 @@ index f2b423b48e..1522c52dfd 100644
              entities = &self.pack_entity_rest;
          }
          // GameRenderer.useImprovedTransparency. A shader pack keeps its own
-@@ -9313,6 +9406,60 @@ impl Renderer {
+@@ -9168,12 +9267,16 @@ impl Renderer {
+                 .as_ref()
+                 .and_then(|p| p.1.as_ref())
+                 .is_some_and(|p| p.has_weather());
+-        let scaled = self.world_post.prepare(
+-            &self.device,
+-            [self.config.width, self.config.height],
+-            pack_reads_world || fg,
+-            pack_post,
+-        );
++        let scaled = if skip_desktop_world {
++            None
++        } else {
++            self.world_post.prepare(
++                &self.device,
++                [self.config.width, self.config.height],
++                pack_reads_world || fg,
++                pack_post,
++            )
++        };
+         let (world_view, world_depth) = match &scaled {
+             Some((color, depth)) => (color, depth),
+             None => (&view_target, &self.depth),
+@@ -9184,14 +9287,15 @@ impl Renderer {
+         // The hand draws at the end of the world pass, after a depth reset, when nothing runs
+         // between them (a scaled world's post pass, HDR's world copy, a native mod's
+         // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
+-        let hand_in_world = (frame.hand.len() / 4) > 0
++        let hand_in_world = !skip_desktop_world
++            && (frame.hand.len() / 4) > 0
+             && !pack_draws_hand
+             && scaled.is_none()
+             && self.hdr.is_none()
+             // Frame generation draws the hand over the real and the made frame after the world.
+             && fg_frames.is_none()
+             && !native_render::world_drawn_hooked();
+-        if oit_on {
++        if oit_on && !skip_desktop_world {
+             let size = self
+                 .world_post
+                 .size()
+@@ -9230,7 +9334,7 @@ impl Renderer {
+                     [water_mask_quads > 0, cloud_quads > 0],
+                 );
+         }
+-        let oit = self.oit.as_ref().filter(|_| oit_on);
++        let oit = self.oit.as_ref().filter(|_| oit_on && !skip_desktop_world);
+         let cull = self.cull.as_ref().filter(|_| culling && solid_draws > 0);
+         let pack_sky_clear = pack_draws_sky
+             .then(|| self.pack_post.as_ref().and_then(|p| p.1.as_ref()))
+@@ -9280,6 +9384,7 @@ impl Renderer {
+         }
+         // One of Horizon's own packs: its shadow passes, from the shadow camera's lists.
+         if !frame.title
++            && !skip_desktop_world
+             && let Some(native) = &mut self.external
+         {
+             let lists = shadow_view.is_some().then(|| external::ShadowLists {
+@@ -9313,7 +9418,61 @@ impl Renderer {
              let scene = self.ray_scene.as_ref().and_then(|s| s.traced(frame.camera));
              native.before_world(&self.device, &mut encoder, scene.as_ref());
          }
+-        if native_sky_pass && let Some(native) = &mut self.external {
 +        // VR: each eye's copy of the pack writes its frame with the eye's view, and draws its
 +        // own shadow map from the shadow camera's lists (`eye_natives`).
 +        #[cfg(feature = "vr")]
@@ -883,21 +964,103 @@ index f2b423b48e..1522c52dfd 100644
 +                copy.before_world(&self.device, &mut encoder, scene.as_ref());
 +            }
 +        }
-         if native_sky_pass && let Some(native) = &mut self.external {
++        if native_sky_pass && !skip_desktop_world && let Some(native) = &mut self.external {
              native.draw_sky_pass(external::SkyPass {
                  device: &self.device,
-@@ -10603,6 +10750,10 @@ impl Renderer {
+                 encoder: &mut encoder,
+@@ -9328,7 +9487,7 @@ impl Renderer {
+         // camera mirrored about the water plane sees it, into a half-resolution target the
+         // material stage samples as `reflection`.
+         let mut reflection = None;
+-        if let Some(plane) = mirror_plane {
++        if !skip_desktop_world && let Some(plane) = mirror_plane {
+             let world = self
+                 .world_post
+                 .size()
+@@ -9438,7 +9597,7 @@ impl Renderer {
+         }
+         // One of Horizon's own packs: the mirror its material reads, and its copies of the world
+         // before translucent terrain and its surface target, the size of this frame's targets.
+-        if let Some(native) = &mut self.external {
++        if !skip_desktop_world && let Some(native) = &mut self.external {
+             native.prepare_world_targets(external::WorldTargets {
+                 device: &self.device,
+                 encoder: &mut encoder,
+@@ -9495,11 +9654,11 @@ impl Renderer {
+                 .page_buffers()
+                 .all(|(page, _)| page < visbuffer::MAX_PAGES)
+             && self.visbuf.is_some();
+-        if vis_frame && let (Some(vis), Some(flat)) = (&mut self.visbuf, &self.flat) {
++        if !skip_desktop_world && vis_frame && let (Some(vis), Some(flat)) = (&mut self.visbuf, &self.flat) {
+             let depth = world_depth.texture();
+             vis.fit(&self.device, [depth.width(), depth.height()], flat);
+         }
+-        {
++        if !skip_desktop_world {
+             let attachments = [Some(wgpu::RenderPassColorAttachment {
+                 view: world_view,
+                 resolve_target: None,
+@@ -10603,10 +10762,58 @@ impl Renderer {
                  self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
              }
          }
+-        if let Some((color, depth)) = &scaled
 +        #[cfg(feature = "vr")]
 +        {
 +            self.eye_packs.frame = None;
++            // When the desktop world pass is skipped in VR, still prepare pack weather and
++            // populate `eye_packs.frame` so classic `shaders/` packs render in both VR eyes.
++            if skip_desktop_world && pack_post {
++                let weather = match &self.hud.atlas_texture {
++                    Some(atlas) if pack_draws_weather => self
++                        .pack_weather
++                        .get_or_insert_with(|| pack_weather::PackWeather::new(&self.device))
++                        .prepare(
++                            &self.device,
++                            &mut encoder,
++                            &mut self.uploads,
++                            atlas,
++                            frame.weather,
++                            frame.weather_time,
++                            &self.indices,
++                        ),
++                    _ => None,
++                };
++                self.eye_packs.frame = Some(eye_packs::EyeFrame {
++                    terrain: pack_draws_terrain,
++                    water: pack_draws_water,
++                    shadow: pack_draws_shadow,
++                    sky: pack_draws_sky,
++                    celestial: pack_draws_celestial,
++                    sky_clear: pack_sky_clear,
++                    flat: flat_frame,
++                    shadow_draws: [shadow_first, shadow_solid, shadow_translucent],
++                    weather,
++                    lines: pack_draws_outline.then(|| pack_post::Lines {
++                        edges: self.outline.clone(),
++                        count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
++                    }),
++                    clouds: pack_draws_clouds.then(|| pack_post::Clouds {
++                        vertices: self.cloud_buffer.clone(),
++                        group: self.cloud_group.clone(),
++                        indices: self.indices.clone(),
++                        quads: cloud_quads,
++                    }),
++                    window: [self.config.width, self.config.height],
++                });
++            }
 +        }
-         if let Some((color, depth)) = &scaled
++        let mut desktop_pack_ran = false;
++        if !skip_desktop_world
++            && let Some((color, depth)) = &scaled
              && pack_post
              && let Some((dimension, Some(mut post))) = self.pack_post.take()
-@@ -10623,6 +10774,32 @@ impl Renderer {
+         {
++            desktop_pack_ran = true;
+             let size = self.world_post.size().unwrap_or([1, 1]);
+             let weather = match &self.hud.atlas_texture {
+                 Some(atlas) if pack_draws_weather => self
+@@ -10623,6 +10830,32 @@ impl Renderer {
                      ),
                  _ => None,
              };
@@ -930,7 +1093,7 @@ index f2b423b48e..1522c52dfd 100644
              post.set_weather(weather);
              let flat = self.flat.as_ref().filter(|_| flat_frame);
              self.pack_pages.clear();
-@@ -10772,7 +10949,21 @@ impl Renderer {
+@@ -10772,7 +11005,21 @@ impl Renderer {
              );
          }
          if !frame.title {
@@ -953,7 +1116,7 @@ index f2b423b48e..1522c52dfd 100644
              let (depth, depth_size) = match &scaled {
                  Some((_, depth)) => (depth, self.world_post.size().unwrap_or(size)),
                  None => (&self.depth, size),
-@@ -10803,13 +10994,17 @@ impl Renderer {
+@@ -10803,13 +11050,17 @@ impl Renderer {
                      filtered: &self.sprite_sampler,
                  },
              });
@@ -972,7 +1135,7 @@ index f2b423b48e..1522c52dfd 100644
              })
              .flatten()
              .and_then(|image| {
-@@ -10840,6 +11035,24 @@ impl Renderer {
+@@ -10840,6 +11091,24 @@ impl Renderer {
              hand_drawn: !pack_draws_hand,
              hand_view_proj,
          };
@@ -997,7 +1160,7 @@ index f2b423b48e..1522c52dfd 100644
          let readback =
              self.draw_overlay(&mut encoder, frame, &view_target, &target_texture, &overlay);
          if culling && let Some(cull) = &mut self.cull {
-@@ -10876,12 +11089,18 @@ impl Renderer {
+@@ -10876,12 +11145,18 @@ impl Renderer {
              self.section_copy_bytes = 0;
              self.section_uploads.finish(&encoder);
          }
@@ -1017,7 +1180,42 @@ index f2b423b48e..1522c52dfd 100644
          }
          // With frame generation on a window, its real frame.
          let shown = surface_frame.as_ref().map(|f| &f.texture);
-@@ -11200,7 +11419,60 @@ impl Renderer {
+@@ -10920,7 +11195,12 @@ impl Renderer {
+         // Frame generation presents its own frames (`frame_gen.present` below).
+         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
+         // finish.
+-        let (encoder, surface_frame, after) = if readback.is_none()
++        #[cfg(feature = "vr")]
++        let vr_open = horizon_vr::has_open_frame();
++        #[cfg(not(feature = "vr"))]
++        let vr_open = false;
++        let (encoder, surface_frame, after) = if !vr_open
++            && readback.is_none()
+             && frame.pack.frame_timing.is_none()
+             && fg_frames.is_none()
+             && hdr_readback.is_none()
+@@ -10975,6 +11255,10 @@ impl Renderer {
+             self.first_frame = FirstFrame::Drawn;
+         }
+         let submission = crate::spans::time("submit", || self.queue.submit([commands]));
++        #[cfg(feature = "vr")]
++        if vr_open {
++            horizon_vr::end_frame(&self.device, &self.queue);
++        }
+         if let Some(read) = after.or_else(|| self.after_submit()) {
+             read();
+         }
+@@ -10986,7 +11270,8 @@ impl Renderer {
+         if let Some(timer) = &mut self.own_timing {
+             timer.submitted(&self.queue);
+         }
+-        if let Some((_, Some(post))) = &mut self.pack_post
++        if desktop_pack_ran
++            && let Some((_, Some(post))) = &mut self.pack_post
+             && let Some(read) = post.submitted()
+         {
+             read();
+@@ -11200,7 +11485,60 @@ impl Renderer {
          {
              hdr.tonemap(encoder, timing.as_mut());
          }
@@ -1079,7 +1277,7 @@ index f2b423b48e..1522c52dfd 100644
              let attachments = [Some(wgpu::RenderPassColorAttachment {
                  view: view_target,
                  resolve_target: None,
-@@ -11287,16 +11559,27 @@ impl Renderer {
+@@ -11287,16 +11625,27 @@ impl Renderer {
              .menu_blur
              .filter(|_| self.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
          let blur_at = menu_blur.map_or(0, |_| frame.hud.blur_at);
@@ -1117,7 +1315,7 @@ index f2b423b48e..1522c52dfd 100644
          if let Some(radius) = menu_blur {
              let format = self.output.frame.overlay_format;
              let device = &self.device;
-@@ -11339,22 +11622,129 @@ impl Renderer {
+@@ -11339,22 +11688,129 @@ impl Renderer {
          } else if let Some(blur) = &mut self.menu_blur {
              blur.release();
          }
@@ -1257,7 +1455,7 @@ index f2b423b48e..1522c52dfd 100644
  /// Out-of-memory and validation error scopes, popped together: the first error either caught.
  struct GpuChecks {
      memory: wgpu::ErrorScopeGuard,
-@@ -13789,6 +14179,69 @@ mod shadow_caster_tests {
+@@ -13789,6 +14245,69 @@ mod shadow_caster_tests {
  /// is for, the thread (a panic in it contained), and what the game named it with and when.
  /// Dropping it (another pack, none, or another dimension) cancels the build: the thread stops at
  /// the next program instead of compiling the rest for nothing.
@@ -7179,20 +7377,21 @@ index 9499998285..aa70dc3c5e 100644
          self.name_tag_layouts = layouts;
          self.map_patches.extend(patches);
 diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
-index f8d6ce9491..5686a4ba9d 100644
+index f8d6ce9491..b0d6aa7aab 100644
 --- a/crates/horizon-client/src/game/interface/options.rs
 +++ b/crates/horizon-client/src/game/interface/options.rs
-@@ -608,7 +608,8 @@ impl Game<'_> {
+@@ -608,7 +608,9 @@ impl Game<'_> {
          if let Some(r) = self.renderer.as_mut() {
              r.gamma = s.gamma;
              r.improved_transparency = s.improved_transparency;
 -            r.set_present_mode(s.vsync, s.horizon.present_mode);
-+            // `visor$noVsync`: the headset paces the frames.
-+            r.set_present_mode(s.vsync && !horizon_vr::gui_canvas(), s.horizon.present_mode);
++            // The headset paces VR frames: never let desktop VSync cap or jitter VR.
++            r.set_present_mode(s.vsync && !horizon_vr::vr_active(), s.horizon.present_mode);
++            horizon_vr::set_fxaa(s.horizon.fxaa);
              r.animated_textures = s.horizon.animated_textures;
              r.screenshot_quality = s.horizon.screenshot_quality;
              r.set_mipmap_levels(s.mipmap_levels.max(0) as u32);
-@@ -689,7 +690,7 @@ impl Game<'_> {
+@@ -689,7 +691,7 @@ impl Game<'_> {
              size,
              gui_size: horizon_client::window::GuiSize::new(
                  viewport,
@@ -7201,7 +7400,7 @@ index f8d6ce9491..5686a4ba9d 100644
                  self.settings.force_unicode,
              )
              .size,
-@@ -834,12 +835,10 @@ impl Game<'_> {
+@@ -834,12 +836,10 @@ impl Game<'_> {
      }
  }
  
@@ -7218,7 +7417,7 @@ index f8d6ce9491..5686a4ba9d 100644
  }
  
  /// The named device can be a connected pad that has not driven the game yet.
-@@ -1018,8 +1017,8 @@ mod fullbright_tests {
+@@ -1018,8 +1018,8 @@ mod fullbright_tests {
          assert!(!fullbright_held(None, false));
          // Single player and a LAN host play their own save; so does a splitscreen seat in P1's.
          assert!(!fullbright_held(Some(true), false));

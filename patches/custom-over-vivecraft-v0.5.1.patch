@@ -1,0 +1,528 @@
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+index 1522c52dfd..86af6706ee 100644
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -7758,8 +7758,13 @@ impl Renderer {
+         // still switch GPU culling off.
+         let radius = (frame.detail_distance / 16.0) as i32;
+         let displaced = self.executor.is_some_and(|c| c.displacement);
++        #[cfg(feature = "vr")]
++        let skip_desktop_world = !frame.title && horizon_vr::panel_clear_wanted();
++        #[cfg(not(feature = "vr"))]
++        let skip_desktop_world = false;
+         let mut gpu_frame = self.gpu_culling.is_some()
+             && !frame.title
++            && !skip_desktop_world
+             && !pack_terrain
+             && shadow_view.is_none()
+             && mirror_plane.is_none()
+@@ -8068,6 +8073,7 @@ impl Renderer {
+             .filter(|c| {
+                 self.cull_on
+                     && !frame.title
++                    && !skip_desktop_world
+                     && !pack_terrain
+                     && self.multi_draw
+                     // Occlusion is found from the camera, not the mirror's eye.
+@@ -9261,12 +9267,16 @@ impl Renderer {
+                 .as_ref()
+                 .and_then(|p| p.1.as_ref())
+                 .is_some_and(|p| p.has_weather());
+-        let scaled = self.world_post.prepare(
+-            &self.device,
+-            [self.config.width, self.config.height],
+-            pack_reads_world || fg,
+-            pack_post,
+-        );
++        let scaled = if skip_desktop_world {
++            None
++        } else {
++            self.world_post.prepare(
++                &self.device,
++                [self.config.width, self.config.height],
++                pack_reads_world || fg,
++                pack_post,
++            )
++        };
+         let (world_view, world_depth) = match &scaled {
+             Some((color, depth)) => (color, depth),
+             None => (&view_target, &self.depth),
+@@ -9277,14 +9287,15 @@ impl Renderer {
+         // The hand draws at the end of the world pass, after a depth reset, when nothing runs
+         // between them (a scaled world's post pass, HDR's world copy, a native mod's
+         // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
+-        let hand_in_world = (frame.hand.len() / 4) > 0
++        let hand_in_world = !skip_desktop_world
++            && (frame.hand.len() / 4) > 0
+             && !pack_draws_hand
+             && scaled.is_none()
+             && self.hdr.is_none()
+             // Frame generation draws the hand over the real and the made frame after the world.
+             && fg_frames.is_none()
+             && !native_render::world_drawn_hooked();
+-        if oit_on {
++        if oit_on && !skip_desktop_world {
+             let size = self
+                 .world_post
+                 .size()
+@@ -9323,7 +9334,7 @@ impl Renderer {
+                     [water_mask_quads > 0, cloud_quads > 0],
+                 );
+         }
+-        let oit = self.oit.as_ref().filter(|_| oit_on);
++        let oit = self.oit.as_ref().filter(|_| oit_on && !skip_desktop_world);
+         let cull = self.cull.as_ref().filter(|_| culling && solid_draws > 0);
+         let pack_sky_clear = pack_draws_sky
+             .then(|| self.pack_post.as_ref().and_then(|p| p.1.as_ref()))
+@@ -9373,6 +9384,7 @@ impl Renderer {
+         }
+         // One of Horizon's own packs: its shadow passes, from the shadow camera's lists.
+         if !frame.title
++            && !skip_desktop_world
+             && let Some(native) = &mut self.external
+         {
+             let lists = shadow_view.is_some().then(|| external::ShadowLists {
+@@ -9460,7 +9472,7 @@ impl Renderer {
+                 copy.before_world(&self.device, &mut encoder, scene.as_ref());
+             }
+         }
+-        if native_sky_pass && let Some(native) = &mut self.external {
++        if native_sky_pass && !skip_desktop_world && let Some(native) = &mut self.external {
+             native.draw_sky_pass(external::SkyPass {
+                 device: &self.device,
+                 encoder: &mut encoder,
+@@ -9475,7 +9487,7 @@ impl Renderer {
+         // camera mirrored about the water plane sees it, into a half-resolution target the
+         // material stage samples as `reflection`.
+         let mut reflection = None;
+-        if let Some(plane) = mirror_plane {
++        if !skip_desktop_world && let Some(plane) = mirror_plane {
+             let world = self
+                 .world_post
+                 .size()
+@@ -9585,7 +9597,7 @@ impl Renderer {
+         }
+         // One of Horizon's own packs: the mirror its material reads, and its copies of the world
+         // before translucent terrain and its surface target, the size of this frame's targets.
+-        if let Some(native) = &mut self.external {
++        if !skip_desktop_world && let Some(native) = &mut self.external {
+             native.prepare_world_targets(external::WorldTargets {
+                 device: &self.device,
+                 encoder: &mut encoder,
+@@ -9642,11 +9654,11 @@ impl Renderer {
+                 .page_buffers()
+                 .all(|(page, _)| page < visbuffer::MAX_PAGES)
+             && self.visbuf.is_some();
+-        if vis_frame && let (Some(vis), Some(flat)) = (&mut self.visbuf, &self.flat) {
++        if !skip_desktop_world && vis_frame && let (Some(vis), Some(flat)) = (&mut self.visbuf, &self.flat) {
+             let depth = world_depth.texture();
+             vis.fit(&self.device, [depth.width(), depth.height()], flat);
+         }
+-        {
++        if !skip_desktop_world {
+             let attachments = [Some(wgpu::RenderPassColorAttachment {
+                 view: world_view,
+                 resolve_target: None,
+@@ -10753,11 +10765,55 @@ impl Renderer {
+         #[cfg(feature = "vr")]
+         {
+             self.eye_packs.frame = None;
++            // When the desktop world pass is skipped in VR, still prepare pack weather and
++            // populate `eye_packs.frame` so classic `shaders/` packs render in both VR eyes.
++            if skip_desktop_world && pack_post {
++                let weather = match &self.hud.atlas_texture {
++                    Some(atlas) if pack_draws_weather => self
++                        .pack_weather
++                        .get_or_insert_with(|| pack_weather::PackWeather::new(&self.device))
++                        .prepare(
++                            &self.device,
++                            &mut encoder,
++                            &mut self.uploads,
++                            atlas,
++                            frame.weather,
++                            frame.weather_time,
++                            &self.indices,
++                        ),
++                    _ => None,
++                };
++                self.eye_packs.frame = Some(eye_packs::EyeFrame {
++                    terrain: pack_draws_terrain,
++                    water: pack_draws_water,
++                    shadow: pack_draws_shadow,
++                    sky: pack_draws_sky,
++                    celestial: pack_draws_celestial,
++                    sky_clear: pack_sky_clear,
++                    flat: flat_frame,
++                    shadow_draws: [shadow_first, shadow_solid, shadow_translucent],
++                    weather,
++                    lines: pack_draws_outline.then(|| pack_post::Lines {
++                        edges: self.outline.clone(),
++                        count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
++                    }),
++                    clouds: pack_draws_clouds.then(|| pack_post::Clouds {
++                        vertices: self.cloud_buffer.clone(),
++                        group: self.cloud_group.clone(),
++                        indices: self.indices.clone(),
++                        quads: cloud_quads,
++                    }),
++                    window: [self.config.width, self.config.height],
++                });
++            }
+         }
+-        if let Some((color, depth)) = &scaled
++        let mut desktop_pack_ran = false;
++        if !skip_desktop_world
++            && let Some((color, depth)) = &scaled
+             && pack_post
+             && let Some((dimension, Some(mut post))) = self.pack_post.take()
+         {
++            desktop_pack_ran = true;
+             let size = self.world_post.size().unwrap_or([1, 1]);
+             let weather = match &self.hud.atlas_texture {
+                 Some(atlas) if pack_draws_weather => self
+@@ -11139,7 +11195,12 @@ impl Renderer {
+         // Frame generation presents its own frames (`frame_gen.present` below).
+         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
+         // finish.
+-        let (encoder, surface_frame, after) = if readback.is_none()
++        #[cfg(feature = "vr")]
++        let vr_open = horizon_vr::has_open_frame();
++        #[cfg(not(feature = "vr"))]
++        let vr_open = false;
++        let (encoder, surface_frame, after) = if !vr_open
++            && readback.is_none()
+             && frame.pack.frame_timing.is_none()
+             && fg_frames.is_none()
+             && hdr_readback.is_none()
+@@ -11194,6 +11255,10 @@ impl Renderer {
+             self.first_frame = FirstFrame::Drawn;
+         }
+         let submission = crate::spans::time("submit", || self.queue.submit([commands]));
++        #[cfg(feature = "vr")]
++        if vr_open {
++            horizon_vr::end_frame(&self.device, &self.queue);
++        }
+         if let Some(read) = after.or_else(|| self.after_submit()) {
+             read();
+         }
+@@ -11205,7 +11270,8 @@ impl Renderer {
+         if let Some(timer) = &mut self.own_timing {
+             timer.submitted(&self.queue);
+         }
+-        if let Some((_, Some(post))) = &mut self.pack_post
++        if desktop_pack_ran
++            && let Some((_, Some(post))) = &mut self.pack_post
+             && let Some(read) = post.submitted()
+         {
+             read();
+diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
+index 5686a4ba9d..b0d6aa7aab 100644
+--- a/crates/horizon-client/src/game/interface/options.rs
++++ b/crates/horizon-client/src/game/interface/options.rs
+@@ -608,8 +608,9 @@ impl Game<'_> {
+         if let Some(r) = self.renderer.as_mut() {
+             r.gamma = s.gamma;
+             r.improved_transparency = s.improved_transparency;
+-            // `visor$noVsync`: the headset paces the frames.
+-            r.set_present_mode(s.vsync && !horizon_vr::gui_canvas(), s.horizon.present_mode);
++            // The headset paces VR frames: never let desktop VSync cap or jitter VR.
++            r.set_present_mode(s.vsync && !horizon_vr::vr_active(), s.horizon.present_mode);
++            horizon_vr::set_fxaa(s.horizon.fxaa);
+             r.animated_textures = s.horizon.animated_textures;
+             r.screenshot_quality = s.horizon.screenshot_quality;
+             r.set_mipmap_levels(s.mipmap_levels.max(0) as u32);
+diff --git a/crates/horizon-vr/src/lib.rs b/crates/horizon-vr/src/lib.rs
+index cc8ef5f61a..ba12ea8a08 100644
+--- a/crates/horizon-vr/src/lib.rs
++++ b/crates/horizon-vr/src/lib.rs
+@@ -171,6 +171,222 @@ struct Running {
+     menu: Option<(menu_scene::Renderer, menu_sky::MenuSky)>,
+     photo: Option<Photo>,
+     hand_draw: Option<HandDraw>,
++    /// Inline FXAA 3.11 pass blitting `eye_held` directly into OpenXR swapchain images.
++    eye_fxaa: Option<EyeFxaa>,
++}
++
++static FXAA_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++
++/// Enables or disables inline FXAA 3.11 on VR eye swapchain submission.
++pub fn set_fxaa(on: bool) {
++    FXAA_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// True while an OpenXR session is live (not desktop-only).
++pub fn vr_active() -> bool {
++    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.active)
++}
++
++/// True while an OpenXR frame is open between `begin` and `end_frame`.
++pub fn has_open_frame() -> bool {
++    !screen_mode()
++        && RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.open.is_some())
++}
++
++/// Submits the current frame's finished VR eyes to OpenXR immediately after `queue.submit`
++/// on the same frame (eliminating 1-frame-late submission jitter).
++pub fn end_frame(device: &wgpu::Device, queue: &wgpu::Queue) {
++    if screen_mode() {
++        return;
++    }
++    let mut lock = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
++    let Some(run) = lock.as_mut() else {
++        return;
++    };
++    let Some(open) = run.open.take() else {
++        return;
++    };
++    if let Err(e) = run.end_eyes(device, queue, open) {
++        broke(e);
++        *lock = None;
++    }
++}
++
++const EYE_FXAA_WGSL: &str = r#"
++@group(0) @binding(0) var src_tex: texture_2d<f32>;
++@group(0) @binding(1) var src_sampler: sampler;
++
++struct PostOut {
++    @builtin(position) clip: vec4<f32>,
++    @location(0) uv: vec2<f32>,
++};
++
++@vertex fn vs_post(@builtin(vertex_index) i: u32) -> PostOut {
++    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
++    var out: PostOut;
++    out.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
++    out.uv = vec2(p.x, 1.0 - p.y);
++    return out;
++}
++
++fn luma(c: vec3<f32>) -> f32 {
++    return dot(c, vec3(0.299, 0.587, 0.114));
++}
++
++fn srgb_to_linear_ch(x: f32) -> f32 {
++    let c = max(x, 0.0);
++    if c <= 0.04045 {
++        return c / 12.92;
++    }
++    return pow((c + 0.055) / 1.055, 2.4);
++}
++
++fn srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
++    return vec3(srgb_to_linear_ch(rgb.r), srgb_to_linear_ch(rgb.g), srgb_to_linear_ch(rgb.b));
++}
++
++fn fxaa_core(uv: vec2<f32>) -> vec4<f32> {
++    let texel = 1.0 / vec2<f32>(textureDimensions(src_tex));
++    let centre = textureSampleLevel(src_tex, src_sampler, uv, 0.0);
++    let rgb_m = centre.rgb;
++    let nw = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(-0.5, -0.5) * texel, 0.0).rgb);
++    let ne = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(0.5, -0.5) * texel, 0.0).rgb);
++    let sw = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(-0.5, 0.5) * texel, 0.0).rgb);
++    let se = luma(textureSampleLevel(src_tex, src_sampler, uv + vec2(0.5, 0.5) * texel, 0.0).rgb);
++    let m = luma(rgb_m);
++    let lo = min(m, min(min(nw, ne), min(sw, se)));
++    let hi = max(m, max(max(nw, ne), max(sw, se)));
++    if hi - lo < max(0.0312, hi * 0.125) {
++        return centre;
++    }
++    var dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
++    let reduce = max((nw + ne + sw + se) * 0.25 * 0.125, 1.0 / 128.0);
++    let scale = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
++    dir = clamp(dir * scale, vec2(-8.0), vec2(8.0)) * texel;
++    let a = 0.5 * (textureSampleLevel(src_tex, src_sampler, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb
++        + textureSampleLevel(src_tex, src_sampler, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
++    let b = a * 0.5 + 0.25 * (textureSampleLevel(src_tex, src_sampler, uv - dir * 0.5, 0.0).rgb
++        + textureSampleLevel(src_tex, src_sampler, uv + dir * 0.5, 0.0).rgb);
++    let lb = luma(b);
++    if lb < lo || lb > hi {
++        return vec4(a, centre.a);
++    }
++    return vec4(b, centre.a);
++}
++
++@fragment fn fs_fxaa(in: PostOut) -> @location(0) vec4<f32> {
++    return fxaa_core(in.uv);
++}
++
++@fragment fn fs_fxaa_to_srgb(in: PostOut) -> @location(0) vec4<f32> {
++    let c = fxaa_core(in.uv);
++    return vec4(srgb_to_linear(c.rgb), c.a);
++}
++"#;
++
++struct EyeFxaa {
++    src_format: wgpu::TextureFormat,
++    dst_format: wgpu::TextureFormat,
++    layout: wgpu::BindGroupLayout,
++    sampler: wgpu::Sampler,
++    pipeline: wgpu::RenderPipeline,
++}
++
++impl EyeFxaa {
++    fn new(device: &wgpu::Device, src_format: wgpu::TextureFormat, dst_format: wgpu::TextureFormat) -> Self {
++        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: Some("Horizon VR Eye FXAA"),
++            source: wgpu::ShaderSource::Wgsl(EYE_FXAA_WGSL.into()),
++        });
++        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++            label: Some("Horizon VR Eye FXAA layout"),
++            entries: &[
++                wgpu::BindGroupLayoutEntry {
++                    binding: 0,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Texture {
++                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                        view_dimension: wgpu::TextureViewDimension::D2,
++                        multisampled: false,
++                    },
++                    count: None,
++                },
++                wgpu::BindGroupLayoutEntry {
++                    binding: 1,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
++                    count: None,
++                },
++            ],
++        });
++        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
++            label: Some("Horizon VR Eye FXAA sampler"),
++            mag_filter: wgpu::FilterMode::Linear,
++            min_filter: wgpu::FilterMode::Linear,
++            address_mode_u: wgpu::AddressMode::ClampToEdge,
++            address_mode_v: wgpu::AddressMode::ClampToEdge,
++            ..Default::default()
++        });
++        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++            label: Some("Horizon VR Eye FXAA pipeline layout"),
++            bind_group_layouts: &[Some(&layout)],
++            immediate_size: 0,
++        });
++        let decode_srgb = !src_format.is_srgb() && dst_format.is_srgb();
++        let entry = if decode_srgb { "fs_fxaa_to_srgb" } else { "fs_fxaa" };
++        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++            label: Some("Horizon VR Eye FXAA pipeline"),
++            layout: Some(&pipeline_layout),
++            vertex: wgpu::VertexState {
++                module: &shader,
++                entry_point: Some("vs_post"),
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            fragment: Some(wgpu::FragmentState {
++                module: &shader,
++                entry_point: Some(entry),
++                targets: &[Some(wgpu::ColorTargetState {
++                    format: dst_format,
++                    blend: None,
++                    write_mask: wgpu::ColorWrites::ALL,
++                })],
++                compilation_options: Default::default(),
++            }),
++            primitive: wgpu::PrimitiveState::default(),
++            depth_stencil: None,
++            multisample: wgpu::MultisampleState::default(),
++            multiview_mask: None,
++            cache: None,
++        });
++        Self { src_format, dst_format, layout, sampler, pipeline }
++    }
++
++    fn draw(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, src: &wgpu::Texture, dst: &wgpu::Texture) {
++        let src_view = src.create_view(&Default::default());
++        let dst_view = dst.create_view(&Default::default());
++        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("Horizon VR Eye FXAA group"),
++            layout: &self.layout,
++            entries: &[
++                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
++                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
++            ],
++        });
++        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++            label: Some("Horizon VR Eye FXAA"),
++            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                view: &dst_view,
++                depth_slice: None,
++                resolve_target: None,
++                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
++            })],
++            ..Default::default()
++        });
++        pass.set_pipeline(&self.pipeline);
++        pass.set_bind_group(0, &group, &[]);
++        pass.draw(0..3, 0..1);
++    }
+ }
+ 
+ /// An OpenXR frame begun for the eyes, ended at the next frame with the views drawn for it.
+@@ -730,6 +946,7 @@ fn begin_session(start: Start, device: &wgpu::Device) -> Result<Running, String>
+         menu: None,
+         photo: None,
+         hand_draw: None,
++        eye_fxaa: None,
+     })
+ }
+ 
+@@ -3768,10 +3985,20 @@ impl RoomState {
+     fn now(&self) -> Room {
+         let t = (self.at.elapsed().as_secs_f64() / 0.05).clamp(0.0, 1.0);
+         let lerp = |a: f64, b: f64| a + (b - a) * t;
++        // Smooth-turn increments (< 15 deg per tick) interpolate continuously to avoid 20 Hz judder;
++        // deliberate snap turns (>= 15 deg) snap cleanly as Vivecraft expects.
++        let mut drot = (self.to.rotation - self.from.rotation).rem_euclid(std::f32::consts::TAU);
++        if drot > std::f32::consts::PI {
++            drot -= std::f32::consts::TAU;
++        }
++        let rotation = if drot.abs() < 15.0_f32.to_radians() {
++            self.from.rotation + drot * t as f32
++        } else {
++            self.to.rotation
++        };
+         Room {
+             origin: std::array::from_fn(|i| lerp(self.from.origin[i], self.to.origin[i])),
+-            // Turns snap, as a 45 degree snap turn eases over one tick in Vivecraft.
+-            rotation: self.to.rotation,
++            rotation,
+             scale: lerp(f64::from(self.from.scale), f64::from(self.to.scale)) as f32,
+         }
+     }
+@@ -4075,6 +4302,7 @@ impl Running {
+                 .end(open.time, xr::EnvironmentBlendMode::OPAQUE, &[])
+                 .map_err(|e| e.to_string());
+         }
++        let use_fxaa = FXAA_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+         let mut encoder = device.create_command_encoder(&Default::default());
+         let mut indices = [0u32; 2];
+         for k in 0..2 {
+@@ -4092,11 +4320,23 @@ impl Running {
+                 .swapchain
+                 .wait_image(xr::Duration::INFINITE)
+                 .map_err(|e| e.to_string())?;
+-            encoder.copy_texture_to_texture(
+-                held.as_image_copy(),
+-                chain.images[indices[k] as usize].as_image_copy(),
+-                held.size(),
+-            );
++            let dst = &chain.images[indices[k] as usize];
++            if use_fxaa
++                && held.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
++                && dst.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
++            {
++                let (sf, df) = (held.format(), dst.format());
++                if self.eye_fxaa.as_ref().is_none_or(|f| f.src_format != sf || f.dst_format != df) {
++                    self.eye_fxaa = Some(EyeFxaa::new(device, sf, df));
++                }
++                self.eye_fxaa.as_ref().expect("made above").draw(device, &mut encoder, held, dst);
++            } else {
++                encoder.copy_texture_to_texture(
++                    held.as_image_copy(),
++                    dst.as_image_copy(),
++                    held.size(),
++                );
++            }
+         }
+         queue.submit([encoder.finish()]);
+         for chain in self.eye_chains.iter_mut().flatten() {
