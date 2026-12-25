@@ -1,0 +1,42 @@
+diff --git a/crates/horizon-prepare/src/artifacts.rs b/crates/horizon-prepare/src/artifacts.rs
+index 8b3008ab49..2e92093dca 100644
+--- a/crates/horizon-prepare/src/artifacts.rs
++++ b/crates/horizon-prepare/src/artifacts.rs
+@@ -286,6 +286,20 @@ fn launcher_folders() -> Vec<(&'static str, PathBuf)> {
+         "the CurseForge app",
+         home().join(curseforge).join("curseforge/minecraft/Install"),
+     ));
++    if cfg!(windows) {
++        if let Some(dir) = std::env::var_os("HORIZON_PRISM_DIR").filter(|d| !d.is_empty()) {
++            folders.push((
++                "Prism Launcher (HORIZON_PRISM_DIR)",
++                expand_user(Path::new(&dir)),
++            ));
++        }
++        folders.push((
++            "PrismA4M",
++            PathBuf::from(
++                r"C:\Users\Administrator\.gemini\antigravity\scratch\Horizon-Mincraft\PrismA4M\Data",
++            ),
++        ));
++    }
+     folders
+ }
+ 
+diff --git a/launcher/src/sources.rs b/launcher/src/sources.rs
+index 302da5ca9a..32d31041ff 100644
+--- a/launcher/src/sources.rs
++++ b/launcher/src/sources.rs
+@@ -155,6 +155,12 @@ pub fn known_folders(os: Os, f: &Folders) -> Vec<(&'static str, PathBuf)> {
+         Os::Windows => vec![
+             (OFFICIAL, f.data.join(".minecraft")),
+             ("Prism Launcher", f.data.join("PrismLauncher")),
++            (
++                "PrismA4M",
++                PathBuf::from(
++                    r"C:\Users\Administrator\.gemini\antigravity\scratch\Horizon-Mincraft\PrismA4M\Data",
++                ),
++            ),
+             ("Modrinth App", f.data.join("ModrinthApp")),
+             ("ATLauncher", f.data.join("ATLauncher")),
+             ("Dawn Client", f.data.join(".dawn")),

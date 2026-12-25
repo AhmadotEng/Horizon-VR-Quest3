@@ -1,0 +1,37 @@
+# Nested git repositories / worktrees
+/horizon/
+/horizon-vr-src/
+/horizon-vivecraft-vr/
+
+# Deployed binaries, launchers, downloads, and runtime logs
+/horizon-vr/
+/Horizon Launcher/
+/downloads/
+/home/
+
+# Binary / local / profiling artifacts
+*.exe
+*.dll
+*.pdb
+*.lnk
+*.hzperf
+*.bak
+*.log
+*.hmod
+*.hshader
+
+# Game runtime directory: track only VR, Visor, ImmersiveMC, graphics & mod-list configs
+/game/*
+!/game/horizon-vr.txt
+!/game/immersivemc.txt
+!/game/horizon-graphics.txt
+!/game/horizon-mods.txt
+!/game/options.txt
+!/game/config/
+/game/config/*
+!/game/config/visor/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vs/
