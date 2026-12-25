@@ -1,0 +1,26 @@
+VISIBILITY:
+  visible: true
+POSE:
+  tick: true
+  position:
+    type: HMD
+    offset:
+      x: 0
+      y: -0.1
+      z: -1.2
+  rotation:
+    type: HMD
+    aim: false
+    quaternion:
+      x: 0
+      y: 0
+      z: 0
+      w: 1
+  scale: 1
+SCREEN_REGION:
+  region_x: 0
+  region_y: 0
+  region_width: 0
+  region_height: 0
+GENERAL:
+  is_hud_layer: true
