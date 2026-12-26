@@ -3,9 +3,9 @@
 Private version-controlled overlay, patches, configs, multi-agent commit history, and role playbook for **Minecraft Java Edition 26.3 in Rust** ([Horizon](https://github.com/horizon-rust/horizon)) with [horizon-vivecraft-vr](https://github.com/v1nx0/horizon-vivecraft-vr) **v0.5.1**, **Virtual Desktop OpenXR (`VDXR`, zero SteamVR)**, **Visor Mode**, and **ImmersiveMC**.
 
 > **Where am I?**
-> Out of the entire Horizon + Vivecraft VR codebase, **only 13 files** (`+1,187 / -119` lines) are customized on top of stock `v1nx0/horizon-vivecraft-vr` v0.5.1.
+> Out of the entire Horizon + Vivecraft VR codebase, **only 13 files** (`+1,332 / -135` lines) are customized on top of stock `v1nx0/horizon-vivecraft-vr` v0.5.1.
 > Stages 1–5 are **complete and deployed** (`144.0 FPS` VR menus, `13/13 vr_immersive`, `34/34 vr_visor`).
-> Next step (**Stage 6**): Playtest the `2026-12-26 23:31:53` Two-Handed ImmersiveMC build, then run Role 1's **200 Hz High-Quality (`5.00 ms` budget) / 10× 1% Low & Latency Optimization** using `.hzperf` (`HORIZON_SPIKES=12` + `/profiler start gpu` or `horizon-ctl profile start --gpu=detail --timeline`) + `horizon-perf` (reference: `C:\Users\Administrator\Documents\REA ADB\VD-200Hz-Notes.md`).
+> **Stage 6 (in progress):** Role 1's first optimization pass (`8170f1bd8d`, root `8282b31`) gives VR eyes the window camera's occlusion reach + per-eye facing-quad culling and stops building unused desktop draw lists in active VR. New binary is built (`target\fast\horizon-client.exe`, `159,197,184` bytes, SHA-256 `B49F2C26…26F585`); deploy once the currently running old build is closed, then capture live `.hzperf` (`HORIZON_SPIKES=12` + `/profiler start gpu` or `horizon-ctl profile start --gpu=detail --timeline`) + `horizon-perf` for the 200 Hz / 5.00 ms budget (reference: `C:\Users\Administrator\Documents\REA ADB\VD-200Hz-Notes.md`).
 
 ---
 
@@ -32,6 +32,7 @@ Private version-controlled overlay, patches, configs, multi-agent commit history
 | 8 | `82e3ccd940` | 2026-12-26 | Optimization (`ac400fb1`) + Stutter diag (`b75f95d6`) | **144 Hz VR menus** (`60 → 144 FPS`, GPU `0.740 → 0.090 ms`), 3D wall & laser rays, fixed panorama roll, reticle |
 | 9 | `dae0fab62f` (`quest3-vr-current`) | 2026-12-26 | Keybinds & Controls (`0aeb2013`) | Two-handed left-hand trigger/laser ImmersiveMC + left-`X` close / anti-double-window hook |
 | 10 | — | 2026-12-27 | Repo Setup (`fca8f557`) | `README.md`, `AGENTS.md`, stage audit, agent role templates & `scripts/sync-overlay.ps1` |
+| 11 | `8170f1bd8d` (`quest3-vr-current`) | 2026-12-27 | Role 1 — VR Engine/Rendering (root `8282b31`) | VR eyes: window camera's occlusion reach + per-eye facing-quad culling (`view_sections`); skip unused desktop draw-list build & translucent sorting in active VR (`skip_desktop_world`) |
 
 ---
 
