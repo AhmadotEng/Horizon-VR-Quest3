@@ -264,11 +264,15 @@ impl Game<'_> {
         }
         let pad = horizon_vr::pad();
         // `GameActionHotBar`: the grips (the pad's bumpers, before any hand swap).
-        // A hand grabbing the camera keeps its grip.
+        // A hand grabbing the camera or reaching behind for ImmersiveMC's bag keeps its grip.
         let free = !super::vr_camera::vr_camera_touched() && !super::vr_climb_claws::vr_boots_take_grips();
-        let input = [
+        let raw_grip = [
             free && pad.is_some_and(|p| p.right_bumper),
             free && pad.is_some_and(|p| p.left_bumper),
+        ];
+        let bag_grip = [
+            super::vr_immersive::vr_bag_takes_grip(0),
+            super::vr_immersive::vr_bag_takes_grip(1),
         ];
         let selected_now = self.selected as i32;
         let mut select = None;
@@ -290,6 +294,10 @@ impl Game<'_> {
         // A hand pointing at an overlay is no world hand: it shows no wheel.
         let gui = [0, 1].map(|h| self.visor_gui_hand(h));
         task(|t| {
+            let input = [
+                raw_grip[0] && (t.pressed[0] || !bag_grip[0]),
+                raw_grip[1] && (t.pressed[1] || !bag_grip[1]),
+            ];
             t.running = true;
             if t.reset || selected_now != t.slot_main {
                 t.slot_main = selected_now;

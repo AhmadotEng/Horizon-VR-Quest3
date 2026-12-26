@@ -1892,6 +1892,9 @@ impl Game<'_> {
         let hmd_rot = p.hmd.rotation();
         let rear = p.hmd.translation() + hmd_rot * Vec3::new(0.0, -0.2, 0.2);
         let hmd_dir = p.hmd.direction();
+        let im_bag_hand = (super::vr_immersive_settings::im_active()
+            && super::vr_immersive_settings::im_on(super::vr_immersive_settings::Im::Bag))
+        .then(|| usize::from(!super::vr_immersive_settings::im_settings().swap_bag_hand));
         let mut presses = [false; 2];
         {
             let mut guard = vr_player();
@@ -1900,6 +1903,10 @@ impl Game<'_> {
             };
             let b = &mut vr.trackers.backpack;
             for c in 0..2 {
+                if im_bag_hand == Some(c) {
+                    b.was_in[c] = false;
+                    continue;
+                }
                 let Some(aim) = p.aim[c] else {
                     continue;
                 };

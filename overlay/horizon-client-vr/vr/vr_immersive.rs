@@ -142,8 +142,12 @@ pub(super) struct ImmersiveState {
     /// `CampfireTicker.CookInfo`: ticks each hand has held food over a lit campfire.
     cook: [u32; 2],
     ticks: u32,
-    /// Each hand at the bag's spot last tick (for opening without the trigger).
+    /// Each hand at the bag's spot last tick (for entry haptics and no-button reach).
     bag_reach: [bool; 2],
+    /// Each hand's grip state last tick (for rising-edge bag toggle).
+    last_bag_grip: [bool; 2],
+    /// True while a grip press that toggled the bag is still held (suppresses hotbar wheel).
+    bag_grip_held: [bool; 2],
     /// Bitmask of crafting input slots visited during the current trigger hold, per hand.
     craft_drag_seen: [u16; 2],
     /// Container identity `(pos, kind)` the current trigger drag belongs to.
@@ -684,6 +688,67 @@ fn is_vanilla_menu_block(name: &str) -> bool {
     ) || n.ends_with("shulker_box")
 }
 
+/// True when `hand` is inside the behind-back or over-shoulder bag reach zone relative to `head`.
+fn bag_reach_zone(
+    mode: super::vr_immersive_settings::Reach,
+    head: [f64; 3],
+    hmd_dir: glam::Vec3,
+    hand: [f64; 3],
+) -> bool {
+    use super::vr_immersive_settings::Reach;
+    if mode == Reach::None {
+        return false;
+    }
+    let flat = [hmd_dir.x as f64, 0.0, hmd_dir.z as f64];
+    let l = (flat[0] * flat[0] + flat[2] * flat[2]).sqrt();
+    if l < 1e-4 {
+        return false;
+    }
+    let (fx, fz) = (flat[0] / l, flat[2] / l);
+    let rel = [hand[0] - head[0], hand[1] - head[1], hand[2] - head[2]];
+    let behind = rel[0] * fx + rel[2] * fz;
+    let side = (-fz * rel[0] + fx * rel[2]).abs();
+    if side > 0.55 {
+        return false;
+    }
+    // BEHIND_BACK: waist/back box; OVER_SHOULDER: shoulder & behind-above-head box.
+    let at_back = behind < -0.08 && behind > -0.75 && rel[1] > -0.95 && rel[1] < 0.15;
+    let shoulder = behind < -0.03 && behind > -0.75 && rel[1] > -0.20 && rel[1] < 0.45;
+    match mode {
+        Reach::BehindBack => at_back,
+        Reach::OverShoulder => shoulder,
+        Reach::Both => at_back || shoulder,
+        Reach::None => false,
+    }
+}
+
+/// True when `hand`'s grip belongs to the behind-back / over-shoulder 3D Bag instead of Visor's
+/// hotbar wheel.
+pub(super) fn vr_bag_takes_grip(hand: usize) -> bool {
+    if !im_active() || !im_on(Im::Bag) {
+        return false;
+    }
+    let im = im_settings();
+    let bag_hand = usize::from(!im.swap_bag_hand);
+    if hand != bag_hand || !im.bag_trigger {
+        return false;
+    }
+    let guard = vr_player();
+    let Some(vr) = guard.as_ref().filter(|v| v.placed) else {
+        return false;
+    };
+    if vr.immersive.bag_reach[hand] || vr.immersive.bag_grip_held[hand] {
+        return true;
+    }
+    // Same-tick check so entering the zone and pressing grip on the exact same tick suppresses
+    // `vr_hotbar_tick` before `vr_immersive_tick` runs.
+    let Some(poses) = horizon_vr::poses() else {
+        return false;
+    };
+    let data = vr.data(poses);
+    bag_reach_zone(im.reach, data.hmd_pos(), data.hmd_dir(), data.controller_pos(hand))
+}
+
 /// Set just before a hand's use opens a container: its menu comes without its screen.
 /// `ClientConstants.defaultCooldownTicks` (8 ticks): a use the hook took holds off the next
 /// (held use repeats every 4 ticks), so one click does one thing.
@@ -880,6 +945,9 @@ impl Game<'_> {
                 vr.immersive.laser_drag_seen = 0;
                 vr.immersive.laser_drag_open = None;
                 vr.immersive.x_closed_hold = false;
+                vr.immersive.bag_reach = [false; 2];
+                vr.immersive.last_bag_grip = [false; 2];
+                vr.immersive.bag_grip_held = [false; 2];
                 take_open()
             });
             let open = open.or_else(take_open);
@@ -2217,12 +2285,20 @@ impl Game<'_> {
         let hands = [data.controller_pos(0), data.controller_pos(1)];
         let pad = horizon_vr::pad();
         let now = pad.map_or([false; 2], |p| [p.triggers[1] > 0.5, p.triggers[0] > 0.5]);
-        let last = match vr_player().as_mut() {
+        let grip = pad.map_or([false; 2], |p| [p.right_bumper, p.left_bumper]);
+        let (last, last_grip, mut bag_grip_held) = match vr_player().as_mut() {
             Some(vr) => {
                 let l = vr.immersive.last_trigger;
                 vr.immersive.prev_trigger = l;
                 vr.immersive.last_trigger = now;
-                l
+                let lg = vr.immersive.last_bag_grip;
+                vr.immersive.last_bag_grip = grip;
+                for c in 0..2 {
+                    if !grip[c] {
+                        vr.immersive.bag_grip_held[c] = false;
+                    }
+                }
+                (l, lg, vr.immersive.bag_grip_held)
             }
             None => return Ok(()),
         };
@@ -2267,8 +2343,23 @@ impl Game<'_> {
         for c in 0..2 {
             let h = hands[c];
             let phys_slot = slots.iter().find(|s| s.contains_point(h)).map(|s| s.id);
+            let block = h.map(|v| v.floor() as i32);
+            // Chests and barrels open by their lids (`ChestLidInteractModule`, the barrel's
+            // movement hitbox), not a trigger in the block.
+            let on_block = vr_container_kind(&self.vr_block_name(block))
+                .filter(|_| !lid_block(&self.vr_block_name(block)))
+                .map(|k| (block, k));
+            // `ImmersiveHitboxes` BAG_BACK: the off hand behind the back or over the shoulder
+            // (Left Grip when `requireTriggerForBagOpen`, or Right Grip when `swapBagHand`).
+            let bag_hand = usize::from(!im.swap_bag_hand);
+            let back = c == bag_hand
+                && im_on(Im::Bag)
+                && phys_slot.is_none()
+                && on_block.is_none()
+                && bag_reach_zone(im.reach, data.hmd_pos(), data.hmd_dir(), h);
             let laser_slot = if c == 1
                 && phys_slot.is_none()
+                && !back
                 && open.is_some()
                 && !self.visor_gui_hand(1)
                 && !super::vr_hotbar::vr_hotbar_shown(1)
@@ -2278,38 +2369,9 @@ impl Game<'_> {
                 None
             };
             let slot = phys_slot.or(laser_slot);
-            let block = h.map(|v| v.floor() as i32);
-            // Chests and barrels open by their lids (`ChestLidInteractModule`, the barrel's
-            // movement hitbox), not a trigger in the block.
-            let on_block = vr_container_kind(&self.vr_block_name(block))
-                .filter(|_| !lid_block(&self.vr_block_name(block)))
-                .map(|k| (block, k));
-            let direct = if slot.is_none() { self.vr_direct_hit(h) } else { None };
-            // `ImmersiveHitboxes` BAG_BACK: the off hand behind the back (trigger, as
-            // `requireTriggerForBagOpen`, so Vivecraft's backpack swap keeps the plain reach).
-            // `swapBagHand`: the main hand reaches for it instead.
-            let bag_hand = if im.swap_bag_hand { 0 } else { 1 };
-            let back = c == bag_hand && im_on(Im::Bag) && slot.is_none() && on_block.is_none() && {
-                use super::vr_immersive_settings::Reach;
-                let head = data.hmd_pos();
-                let d = data.hmd_dir();
-                let flat = [d.x as f64, 0.0, d.z as f64];
-                let l = (flat[0] * flat[0] + flat[2] * flat[2]).sqrt().max(1e-6);
-                let rel = [h[0] - head[0], h[1] - head[1], h[2] - head[2]];
-                let behind = (rel[0] * flat[0] + rel[2] * flat[2]) / l;
-                // BEHIND_BACK: the back's box; OVER_SHOULDER: up by the head and behind it.
-                let at_back = behind < -0.1 && behind > -0.6 && rel[1] > -0.9 && rel[1] < 0.1;
-                let shoulder = behind < -0.05 && rel[1] > -0.15 && rel[1] < 0.3;
-                match im.reach {
-                    Reach::BehindBack => at_back,
-                    Reach::OverShoulder => shoulder,
-                    Reach::Both => at_back || shoulder,
-                    Reach::None => false,
-                }
-            };
+            let direct = if slot.is_none() && !back { self.vr_direct_hit(h) } else { None };
             // `CrouchMode.BYPASS_IMMERSIVE`: the trigger is the block's own again.
-            touch[c] = !bypass && (slot.is_some() || on_block.is_some() || direct.is_some() || back);
-            // `requireTriggerForBagOpen` off: reaching there is enough.
+            touch[c] = !bypass && (slot.is_some() || on_block.is_some() || direct.is_some() || (back && !im.bag_trigger));
             let reached = back && !last_back[c];
             last_back[c] = back;
             if bypass {
@@ -2319,22 +2381,39 @@ impl Game<'_> {
             if !now[c] {
                 drag_seen[c] = 0;
             }
-            if back && (if im.bag_trigger { now[c] && !last[c] } else { reached }) {
+            let bag_press = if im.bag_trigger {
+                grip[c] && !last_grip[c] && !super::vr_hotbar::vr_hotbar_shown(c)
+            } else {
+                reached
+            };
+            if back && bag_press {
                 drag_seen[c] = 0;
+                if im.bag_trigger {
+                    bag_grip_held[c] = true;
+                }
                 if open.is_some_and(|o| o.kind == Container::Bag) {
                     open = None;
-                } else if open.is_none() && self.container.is_none() && self.station.is_none() {
-                    let head = data.hmd_pos();
-                    let d = data.hmd_dir();
-                    let l = ((d.x * d.x + d.z * d.z) as f64).sqrt().max(1e-6);
-                    let fwd = [d.x as f64 / l, 0.0, d.z as f64 / l];
-                    let mut o = Open::new(head.map(|v| v.floor() as i32), Container::Bag);
-                    o.anchor = add(add(head, fwd, 0.45), [0.0, 1.0, 0.0], -0.55);
-                    o.fwd = fwd;
-                    open = Some(o);
+                } else {
+                    if let Some(prev_open) = open.take() {
+                        self.vr_close_open_immersive(prev_open);
+                    }
+                    if self.container.is_none() && self.station.is_none() {
+                        let head = data.hmd_pos();
+                        let d = data.hmd_dir();
+                        let l = ((d.x * d.x + d.z * d.z) as f64).sqrt().max(1e-6);
+                        let fwd = [d.x as f64 / l, 0.0, d.z as f64 / l];
+                        let mut o = Open::new(head.map(|v| v.floor() as i32), Container::Bag);
+                        o.anchor = add(add(head, fwd, 0.45), [0.0, 1.0, 0.0], -0.55);
+                        o.fwd = fwd;
+                        open = Some(o);
+                    }
                 }
                 rumble(c, 500);
                 continue;
+            }
+            // Entry haptic confirms the hand is inside the behind-back / over-shoulder grab zone.
+            if reached && im.bag_trigger && !super::vr_hotbar::vr_hotbar_shown(c) {
+                rumble(c, 350);
             }
             let (hand_slot, _) = self.vr_immersive_hand_slot(c);
             if now[c] && !last[c] {
@@ -2390,6 +2469,7 @@ impl Game<'_> {
             let final_open = open.map(|o| (o.pos, o.kind));
             vr.immersive.touch = touch;
             vr.immersive.bag_reach = last_back;
+            vr.immersive.bag_grip_held = bag_grip_held;
             vr.immersive.craft_drag_seen = if final_open == drag_open { drag_seen } else { [0; 2] };
             vr.immersive.craft_drag_open = if final_open == drag_open { drag_open } else { None };
             vr.immersive.laser_drag_seen = if final_open == laser_open { laser_seen } else { 0 };
@@ -3586,5 +3666,25 @@ mod tests {
         for block in ["minecraft:stone", "minecraft:sand", "minecraft:oak_leaves", "minecraft:oak_planks"] {
             assert!(!is_vanilla_menu_block(block), "{block}");
         }
+    }
+    #[test]
+    fn bag_reach_zone_covers_behind_back_and_over_shoulder() {
+        use super::super::vr_immersive_settings::Reach;
+        let head = [0.0, 1.6, 0.0];
+        let fwd = glam::Vec3::new(0.0, 0.0, -1.0); // looking north (-Z), behind is +Z
+        // Behind lower back
+        let lower_back = [-0.15, 1.2, 0.25];
+        assert!(bag_reach_zone(Reach::BehindBack, head, fwd, lower_back));
+        assert!(bag_reach_zone(Reach::Both, head, fwd, lower_back));
+        assert!(!bag_reach_zone(Reach::OverShoulder, head, fwd, lower_back));
+        // Over shoulder / behind from above head
+        let over_shoulder = [-0.20, 1.95, 0.12];
+        assert!(bag_reach_zone(Reach::OverShoulder, head, fwd, over_shoulder));
+        assert!(bag_reach_zone(Reach::Both, head, fwd, over_shoulder));
+        assert!(!bag_reach_zone(Reach::BehindBack, head, fwd, over_shoulder));
+        // In front of face or way out to the side should not trigger
+        assert!(!bag_reach_zone(Reach::Both, head, fwd, [-0.15, 1.4, -0.35]));
+        assert!(!bag_reach_zone(Reach::Both, head, fwd, [-0.75, 1.4, 0.20]));
+        assert!(!bag_reach_zone(Reach::None, head, fwd, lower_back));
     }
 }
