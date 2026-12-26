@@ -551,6 +551,24 @@ struct BagFrame {
     right: [f64; 3],
 }
 
+impl BagFrame {
+    /// Right-handed orthonormal basis `[right, up, back]` aligned to the bag mesh.
+    fn basis(&self) -> [[f64; 3]; 3] {
+        let norm = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+            v.map(|x| x / l)
+        };
+        let ax = norm(self.right);
+        let ay = norm(self.down.map(|x| -x));
+        let az = [
+            ax[1] * ay[2] - ax[2] * ay[1],
+            ax[2] * ay[0] - ax[0] * ay[2],
+            ax[0] * ay[1] - ax[1] * ay[0],
+        ];
+        [ax, ay, norm(az)]
+    }
+}
+
 fn lectern_frame(pos: [i32; 3], facing: [f64; 3]) -> BookFrame {
     let at = add([pos[0] as f64 + 0.5, pos[1] as f64 + 1.0, pos[2] as f64 + 0.5], facing, 0.1);
     // `lecternDir.getOpposite().toYRot()`.
@@ -611,6 +629,8 @@ const HOVER: f32 = 1.25;
 enum Look {
     /// Lying on its face (`upDown` UP), its top toward the direction (FIXED).
     Flat([f64; 3]),
+    /// Lying flat in a full 3D frame (`look` forward, `down` into the surface), e.g. the bag.
+    BagFlat { look: [f64; 3], down: [f64; 3] },
     /// Face down under a block's bottom (`upDown` DOWN), its top toward the direction.
     FlatDown([f64; 3]),
     /// Standing, its front toward the direction (FIXED).
@@ -631,6 +651,40 @@ struct Slot {
     size: f32,
     look: Look,
     input: bool,
+    /// Optional right-handed orthonormal basis `[x, y, z]` for oriented slots (the bag).
+    axes: Option<[[f64; 3]; 3]>,
+}
+
+impl Slot {
+    fn obb(&self, half: f64) -> Option<Obb> {
+        let basis = self.axes?;
+        Some(Obb { c: self.at, axes: basis.map(|a| a.map(|v| v * half)) })
+    }
+    fn contains_point(&self, p: [f64; 3]) -> bool {
+        if self.hit <= 0.0 {
+            return false;
+        }
+        match self.obb(self.hit / 2.0) {
+            Some(obb) => obb.contains(p),
+            None => contains(&of_size(self.at, [self.hit; 3]), p),
+        }
+    }
+    fn ray_hit(&self, o: [f64; 3], d: [f64; 3], len: f64) -> Option<f64> {
+        if self.hit <= 0.0 {
+            return None;
+        }
+        let half = self.hit / 2.0;
+        match self.axes {
+            Some(basis) => {
+                let rel = [o[0] - self.at[0], o[1] - self.at[1], o[2] - self.at[2]];
+                let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                let lo = [dot(rel, basis[0]), dot(rel, basis[1]), dot(rel, basis[2])];
+                let ld = [dot(d, basis[0]), dot(d, basis[1]), dot(d, basis[2])];
+                ray_box(lo, ld, len, &[[-half; 3], [half; 3]])
+            }
+            None => ray_box(o, d, len, &of_size(self.at, [self.hit; 3])),
+        }
+    }
 }
 
 /// `Direction.getCounterClockWise` / `getClockWise` of a horizontal unit vector.
@@ -1566,7 +1620,7 @@ impl Game<'_> {
         let light = horizon_client::block_entity_render::vertex_light(self.world.light(at[0].floor() as i32, at[1].floor() as i32, at[2].floor() as i32));
         let looked = self.vr_desktop_slot(slots);
         let hands = vr_player().as_ref().and_then(|vr| vr.pre).map(|d| [d.controller_pos(0), d.controller_pos(1)]);
-        let hovered = |s: &Slot| looked == Some(s.id) || hands.is_some_and(|h| h.iter().any(|h| contains(&of_size(s.at, [s.hit; 3]), *h)));
+        let hovered = |s: &Slot| looked == Some(s.id) || hands.is_some_and(|h| h.iter().any(|h| s.contains_point(*h)));
         let mut image = |center: [f64; 3], size: f64, sprite: &str| {
             let Some(r) = self.gui.atlas.sprites.get(sprite).copied() else { return };
             let half = size / 2.0;
@@ -1718,7 +1772,7 @@ impl Game<'_> {
         let pf = self.vr_player_side(pos);
         // `Vec3.atBottomCenterOf(pos).add(0, 1, 0)`: the top face's centre.
         let top = add(c, up, 0.5);
-        let slot = |id, at, hit: f64, size: f32, look, input| Slot { id, at, hit, size, look, input };
+        let slot = |id, at, hit: f64, size: f32, look, input| Slot { id, at, hit, size, look, input, axes: None };
         // `TOP_PLAYER_FACING` / `TOP_BLOCK_FACING`: x, y on the top face, z up.
         let on_top = |x: [f64; 3], y: [f64; 3], o: [f64; 3]| add(add(add(top, x, o[0]), y, o[1]), up, o[2]);
         // `HORIZONTAL_*_FACING`: x, y on the face toward `f`, z out of it.
@@ -2023,6 +2077,9 @@ impl Game<'_> {
                 // inventory (9..36, the top row level, the others 0.105 down each), the 2x2
                 // grid (100..103) and its result (200) beside them; 730 the next row.
                 let f = self.vr_bag_frame(open);
+                let basis = f.basis();
+                let bag_slot = |id, at, hit: f64, size: f32, look, input| Slot { id, at, hit, size, look, input, axes: Some(basis) };
+                let bag_look = Look::BagFlat { look: f.look, down: f.down };
                 let left = f.right.map(|x| -x);
                 let (lo, ro) = (left.map(|x| x * 0.375), f.right.map(|x| x * 0.375));
                 let (to, bo) = (f.look.map(|x| x * 0.375 / 4.0), f.look.map(|x| -x * 0.375 / 4.0));
@@ -2038,16 +2095,16 @@ impl Game<'_> {
                     .map(|i| {
                         let depth = (i / 9 + 3 - top) % 3;
                         let at = add(add(add(f.top, grid[i % 9][0], 1.0), grid[i % 9][1], 1.0), f.down, 0.105 * depth as f64);
-                        slot(9 + i, at, 0.1, BAG, Look::Flat(f.look), true)
+                        bag_slot(9 + i, at, 0.1, BAG, bag_look, true)
                     })
                     .collect();
                 let craft = |k: f64| add(add(f.top, f.right, k * 4.0), up, 0.05);
                 let (l, r) = (craft(0.3125), craft(0.4375));
                 for (i, p) in [add(l, to, 0.625), add(r, to, 0.625), add(l, bo, 0.625), add(r, bo, 0.625)].into_iter().enumerate() {
-                    v.push(slot(100 + i, p, 0.1, BAG, Look::Flat(f.look), true));
+                    v.push(bag_slot(100 + i, p, 0.1, BAG, bag_look, true));
                 }
-                v.push(slot(200, add(craft(0.375), up, 0.125), 0.1, BAG, Look::Spin, false));
-                v.push(slot(730, add(f.top, f.right, -0.25 * 1.5), 0.1, 0.1, Look::Face, false));
+                v.push(bag_slot(200, add(craft(0.375), up, 0.125), 0.1, BAG, Look::Spin, false));
+                v.push(bag_slot(730, add(f.top, f.right, -0.25 * 1.5), 0.1, 0.1, Look::Face, false));
                 v
             }
         }
@@ -2079,7 +2136,7 @@ impl Game<'_> {
         let mut acts = Vec::new();
         for c in 0..2 {
             let h = hands[c];
-            let slot = slots.iter().find(|s| contains(&of_size(s.at, [s.hit; 3]), h)).map(|s| s.id);
+            let slot = slots.iter().find(|s| s.contains_point(h)).map(|s| s.id);
             let block = h.map(|v| v.floor() as i32);
             // Chests and barrels open by their lids (`ChestLidInteractModule`, the barrel's
             // movement hitbox), not a trigger in the block.
@@ -2273,8 +2330,7 @@ impl Game<'_> {
         let (o, d) = self.vr_desktop_ray()?;
         slots
             .iter()
-            .filter(|s| s.hit > 0.0)
-            .filter_map(|s| ray_box(o, d, 5.0, &of_size(s.at, [s.hit; 3])).map(|t| (t, s.id)))
+            .filter_map(|s| s.ray_hit(o, d, 5.0).map(|t| (t, s.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| x.1)
     }
@@ -2464,7 +2520,7 @@ impl Game<'_> {
                 let hands = vr_player().as_ref().and_then(|vr| vr.pre).map(|d| [d.controller_pos(0), d.controller_pos(1)]);
                 let hovered = |id: usize| {
                     looked == Some(id)
-                        || layout.iter().find(|s| s.id == id).is_some_and(|s| hands.is_some_and(|h| h.iter().any(|h| contains(&of_size(s.at, [s.hit; 3]), *h))))
+                        || layout.iter().find(|s| s.id == id).is_some_and(|s| hands.is_some_and(|h| h.iter().any(|h| s.contains_point(*h))))
                 };
                 if let Some(s) = self.station.as_ref() {
                     for i in 0..3 {
@@ -2641,9 +2697,14 @@ impl Game<'_> {
         }
         // F3+B (`renderHitbox` with entity hitboxes on): every hitbox, in white.
         if self.debug_entry("entity_hitboxes") {
-            let mut boxes: Vec<Box3> = slots.iter().filter(|s| s.hit > 0.0).map(|s| of_size(s.at, [s.hit; 3])).collect();
-            boxes.extend(self.vr_lid_boxes(open));
-            for b in boxes {
+            for s in slots.iter().filter(|s| s.hit > 0.0) {
+                if let Some(obb) = s.obb(s.hit / 2.0) {
+                    self.vr_outline_obb(camera, &obb, 0xFFFF_FFFF, out);
+                } else {
+                    self.vr_outline(camera, of_size(s.at, [s.hit; 3]), 0xFFFF_FFFF, out);
+                }
+            }
+            for b in self.vr_lid_boxes(open) {
                 self.vr_outline(camera, b, 0xFFFF_FFFF, out);
             }
             if matches!(self.vr_block_name(open.pos).trim_start_matches("minecraft:"), "chest" | "trapped_chest" | "ender_chest") {
@@ -2657,7 +2718,7 @@ impl Game<'_> {
         let looked = if hands.is_none() { self.vr_desktop_slot(&slots) } else { None };
         let hovered: Vec<bool> = slots
             .iter()
-            .map(|s| looked == Some(s.id) || hands.is_some_and(|h| h.iter().any(|h| contains(&of_size(s.at, [s.hit; 3]), *h))))
+            .map(|s| looked == Some(s.id) || hands.is_some_and(|h| h.iter().any(|h| s.contains_point(*h))))
             .collect();
         let tuples: Vec<_> = slots.iter().map(|s| (s.id, s.at)).collect();
         let mut texts = self.vr_immersive_texts(open, &tuples);
@@ -2692,6 +2753,15 @@ impl Game<'_> {
             let fixed = horizon_assets::item_model::DisplayContext::Fixed;
             let (rot, display, text_at) = match s.look {
                 Look::Flat(d) => (yaw(d) * glam::Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2), fixed, add(s.at, [0.0, 1.0, 0.0], 0.15)),
+                Look::BagFlat { look, down } => {
+                    let g = |v: [f64; 3]| glam::Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32).normalize_or_zero();
+                    let col1 = -g(look);
+                    let col2 = g(down);
+                    let col0 = col1.cross(col2).normalize_or_zero();
+                    let col1 = col2.cross(col0).normalize_or_zero();
+                    let rot = glam::Mat4::from_cols(col0.extend(0.0), col1.extend(0.0), col2.extend(0.0), glam::Vec4::W);
+                    (rot, fixed, add(s.at, down, -0.15))
+                }
                 Look::FlatDown(d) => (yaw(d) * glam::Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2), fixed, add(s.at, [0.0, 1.0, 0.0], -0.15)),
                 Look::Upright(d) => (yaw(d), fixed, add(s.at, d, 0.15)),
                 // `spinSomeImmersiveOutputs` off: the output stands still, turned to the player.
@@ -2710,6 +2780,7 @@ impl Game<'_> {
             // Lit from the air in front of the face or above the top, not the block's inside.
             let lit = match s.look {
                 Look::Upright(d) => add(s.at, d, 0.1),
+                Look::BagFlat { down, .. } => add(s.at, down, -0.1),
                 Look::FlatDown(_) => add(s.at, [0.0, 1.0, 0.0], -0.1),
                 _ => add(s.at, [0.0, 1.0, 0.0], 0.1),
             };
@@ -2749,17 +2820,23 @@ impl Game<'_> {
         let (color, selected, _) = s.guide_colors(self.started.elapsed().as_millis() as u64);
         // ARGB to the vertex's ABGR.
         let abgr = |c: u32| (c & 0xFF00_FF00) | (c >> 16 & 0xFF) | (c & 0xFF) << 16;
-        let mut cube = |c: [f64; 3], half: [f64; 3], color: u32| {
+        const WORLD_AXES: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut cube = |c: [f64; 3], basis: [[f64; 3]; 3], half: [f64; 3], color: u32| {
             let o = [c[0] - camera[0], c[1] - camera[1], c[2] - camera[2]].map(|v| v as f32);
             let h = half.map(|v| v as f32);
+            let ax = basis.map(|a| a.map(|v| v as f32));
             // Six faces, each from the bottom left round.
             for (axis, sign) in [(0, 1.0f32), (0, -1.0), (1, 1.0), (1, -1.0), (2, 1.0), (2, -1.0)] {
                 let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
                 for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                    let mut p = o;
-                    p[axis] += sign * h[axis];
-                    p[u] += a * h[u] * sign;
-                    p[v] += b * h[v];
+                    let s = sign * h[axis];
+                    let su = a * h[u] * sign;
+                    let sv = b * h[v];
+                    let p = [
+                        o[0] + ax[axis][0] * s + ax[u][0] * su + ax[v][0] * sv,
+                        o[1] + ax[axis][1] * s + ax[u][1] * su + ax[v][1] * sv,
+                        o[2] + ax[axis][2] * s + ax[u][2] * su + ax[v][2] * sv,
+                    ];
                     out.push(super::Vertex { normal: [0; 4], pos: p, uv, layer: 0, color: abgr(color), light, glint_uv: [0.0, 0.0] });
                 }
             }
@@ -2771,22 +2848,21 @@ impl Game<'_> {
             }
             let size = slot.hit * f64::from(if hover { s.guide_selected_size } else { s.guide_size });
             let r = size / 2.0;
+            let basis = slot.axes.unwrap_or(WORLD_AXES);
             if hover || s.guide == Guide::Outline {
                 // The box's twelve edges, as thin bars (`renderHitbox`'s lines).
                 let t = 0.004;
                 for i in 0..3 {
                     for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                         let (u, v) = ((i + 1) % 3, (i + 2) % 3);
-                        let mut p = slot.at;
-                        p[u] += a * r;
-                        p[v] += b * r;
+                        let p = add(add(slot.at, basis[u], a * r), basis[v], b * r);
                         let mut half = [t; 3];
                         half[i] = r + t;
-                        cube(p, half, if hover { selected } else { color });
+                        cube(p, basis, half, if hover { selected } else { color });
                     }
                 }
             } else {
-                cube(slot.at, [r; 3], color);
+                cube(slot.at, basis, [r; 3], color);
             }
         }
     }
@@ -3029,5 +3105,56 @@ mod tests {
         assert!(contains(&b, [0.5, 0.5, 0.9]) && !contains(&b, [0.5, 0.5, 0.5]));
         assert_eq!(ccw("north"), "west");
         assert_eq!(cw("west"), "north");
+    }
+    #[test]
+    fn bag_frame_basis_and_oriented_slot_obb() {
+        let rot = glam::Mat3::from_rotation_y(std::f32::consts::FRAC_PI_4)
+            * glam::Mat3::from_rotation_x(0.4);
+        let v = |x: glam::Vec3| [f64::from(x.x), f64::from(x.y), f64::from(x.z)];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        };
+        for sign in [1.0, -1.0] {
+            let f = BagFrame {
+                render: [0.0; 3],
+                top: [0.0; 3],
+                look: v(rot * glam::Vec3::NEG_Z),
+                down: v(rot * glam::Vec3::NEG_Y),
+                right: v(rot * glam::Vec3::X).map(|x| x * 0.25 * sign),
+            };
+            let b = f.basis();
+            for a in b {
+                assert!((dot(a, a) - 1.0).abs() < 1e-6);
+            }
+            assert!(dot(b[0], b[1]).abs() < 1e-6);
+            assert!(dot(b[1], b[2]).abs() < 1e-6);
+            assert!(dot(b[0], b[2]).abs() < 1e-6);
+            assert!(dot(cross(b[0], b[1]), b[2]) > 0.9999);
+        }
+        let yaw45 = glam::Mat3::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        let f = BagFrame {
+            render: [0.0; 3],
+            top: [0.0; 3],
+            look: v(yaw45 * glam::Vec3::NEG_Z),
+            down: v(yaw45 * glam::Vec3::NEG_Y),
+            right: v(yaw45 * glam::Vec3::X).map(|x| x * 0.25),
+        };
+        let basis = f.basis();
+        let slot = Slot {
+            id: 9,
+            at: [0.0; 3],
+            hit: 0.1,
+            size: BAG,
+            look: Look::BagFlat { look: f.look, down: f.down },
+            input: true,
+            axes: Some(basis),
+        };
+        let inside_p = add(add([0.0; 3], basis[0], 0.045), basis[1], 0.045);
+        assert!(slot.contains_point(inside_p));
+        // World-aligned corner inside an unrotated 0.1 AABB, but 0.0636 > 0.05 along the rotated axis.
+        assert!(!slot.contains_point([0.045, 0.0, 0.045]));
+        assert!(slot.ray_hit([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 5.0).is_some());
+        assert!(slot.ray_hit([0.045, 1.0, 0.045], [0.0, -1.0, 0.0], 5.0).is_none());
     }
 }
