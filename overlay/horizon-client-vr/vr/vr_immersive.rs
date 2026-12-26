@@ -152,6 +152,9 @@ pub(super) struct ImmersiveState {
     laser_drag_seen: u16,
     /// Container identity `(pos, kind)` the current laser drag belongs to.
     laser_drag_open: Option<([i32; 3], Container)>,
+    /// True while holding `X` after it closed an active ImmersiveMC station, so repeats do not
+    /// reopen the vanilla menu until `X` is released.
+    x_closed_hold: bool,
 }
 
 /// What a hand can touch for `vr_world_hand_tick`, by kind.
@@ -615,6 +618,72 @@ fn crafting_drag_bit(kind: Container, slot: usize) -> Option<u16> {
     ok.then_some(1u16 << (slot - 100))
 }
 
+/// Resolves the `(menu_slot, swap_button)` for hand `c` (0 main, 1 offhand).
+/// In two-handed VR, the offhand uses its selected hotbar slot instead of vanilla slot 40.
+fn resolve_hand_slot(
+    c: usize,
+    selected: usize,
+    two_handed: bool,
+    offhand_slot: Option<usize>,
+) -> (usize, i32) {
+    if c == 0 {
+        (selected, selected as i32)
+    } else if two_handed && let Some(s) = offhand_slot {
+        (s, s as i32)
+    } else {
+        (504, 40)
+    }
+}
+
+/// Returns the paired block position of a double chest half, matching `vr_container_layout`.
+fn double_chest_peer_pos(pos: [i32; 3], facing: &str, chest_type: &str) -> Option<[i32; 3]> {
+    let bf = dir(facing);
+    let d = match chest_type {
+        "left" => cw_v(bf),
+        "right" => ccw_v(bf),
+        _ => return None,
+    };
+    Some([pos[0] + d[0] as i32, pos[1], pos[2] + d[2] as i32])
+}
+
+/// Only the player inventory / Bag menu exposes slot 504; block container menus must use
+/// `Input::Swap` with button 40 for vanilla offhand slot 504.
+fn can_pickup_hand_slot(kind: Container, hand: usize) -> bool {
+    hand != 504 || kind == Container::Bag
+}
+
+/// True if `name` is a block that opens a vanilla container or workstation screen.
+fn is_vanilla_menu_block(name: &str) -> bool {
+    let n = name.trim_start_matches("minecraft:");
+    matches!(
+        n,
+        "chest"
+            | "trapped_chest"
+            | "ender_chest"
+            | "barrel"
+            | "hopper"
+            | "furnace"
+            | "smoker"
+            | "blast_furnace"
+            | "crafting_table"
+            | "brewing_stand"
+            | "anvil"
+            | "chipped_anvil"
+            | "damaged_anvil"
+            | "smithing_table"
+            | "grindstone"
+            | "enchanting_table"
+            | "beacon"
+            | "lectern"
+            | "dispenser"
+            | "dropper"
+            | "crafter"
+            | "loom"
+            | "stonecutter"
+            | "cartography_table"
+    ) || n.ends_with("shulker_box")
+}
+
 /// Set just before a hand's use opens a container: its menu comes without its screen.
 /// `ClientConstants.defaultCooldownTicks` (8 ticks): a use the hook took holds off the next
 /// (held use repeats every 4 ticks), so one click does one thing.
@@ -810,12 +879,18 @@ impl Game<'_> {
                 vr.immersive.craft_drag_open = None;
                 vr.immersive.laser_drag_seen = 0;
                 vr.immersive.laser_drag_open = None;
+                vr.immersive.x_closed_hold = false;
                 take_open()
             });
             let open = open.or_else(take_open);
-            // Off, or a screen came over it: a hidden container closes (not one now on screen).
-            if open.is_some() && self.screen == super::Screen::Playing && self.container.is_some() {
-                self.close_container();
+            // Off, or a screen came over it: close any hidden container unless a vanilla container
+            // screen (`Screen::Inventory`) replaced it.
+            if let Some(o) = open {
+                if self.screen != super::Screen::Inventory {
+                    self.vr_close_open_immersive(o);
+                } else {
+                    *HIDE_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
             }
             return Ok(());
         }
@@ -1048,7 +1123,7 @@ impl Game<'_> {
         for c in 0..2 {
             let h = data.controller_pos(c);
             let hand = if c == 0 { Hand::Main } else { Hand::Off };
-            let stack = if c == 0 { self.held().cloned() } else { self.offhand.clone() };
+            let stack = self.vr_hand_stack(c);
             let item = stack.as_ref().map(|s| s.item.to_string()).unwrap_or_default();
             let pos = h.map(|v| v.floor() as i32);
             let name = self.vr_block_name(pos);
@@ -1256,7 +1331,7 @@ impl Game<'_> {
 
     /// The written or writable book in hand `c` (0 main, 1 off).
     fn vr_book_in(&self, c: usize) -> Option<horizon_client::items::ItemStack> {
-        let s = if c == 0 { self.held().cloned() } else { self.offhand.clone() }?;
+        let s = self.vr_hand_stack(c)?;
         (s.item.ends_with("written_book") || s.item.ends_with("writable_book")).then_some(s)
     }
 
@@ -1358,13 +1433,13 @@ impl Game<'_> {
         // The ground item comes back to the hand it went from, once the result is there.
         let take = *GRIND_TAKE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((c, at)) = take {
-            let held_slot = if c == 0 { self.selected as usize } else { 504 };
+            let (held_slot, swap_btn) = self.vr_immersive_hand_slot(c);
             if at.elapsed().as_secs() >= 1 || open.is_none_or(|o| o.kind != Container::Grindstone) {
                 *GRIND_TAKE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             } else if self.slot_view(650).is_some() && self.slot_view(held_slot).is_none() {
                 use horizon_client::menu::Input;
                 let screen = std::mem::replace(&mut self.screen, super::Screen::Inventory);
-                self.menu_ops(&[(Some(650), if c == 0 { self.selected as i32 } else { 40 }, Input::Swap)]);
+                self.menu_ops(&[(Some(650), swap_btn, Input::Swap)]);
                 self.screen = screen;
                 *GRIND_TAKE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
@@ -1423,7 +1498,7 @@ impl Game<'_> {
                     let f = [-bf[0], 0.0, -bf[2]];
                     add(add(add(c0, f, 0.5), [0.0, 1.0, 0.0], if face == "ceiling" { -0.125 } else { 0.125 }), f, -0.5)
                 };
-                let held_slot = if c == 0 { self.selected as usize } else { 504 };
+                let (held_slot, button) = self.vr_immersive_hand_slot(c);
                 let moving = d.iter().any(|v| v.abs() >= 0.03);
                 let mut g = GRIND.lock().unwrap_or_else(|e| e.into_inner());
                 g[c].1 += 1;
@@ -1446,7 +1521,6 @@ impl Game<'_> {
                         drop(g);
                         // `GrindstoneHandler.swap` slot 3: the held item in, the result to the hand.
                         use horizon_client::menu::Input;
-                        let button = if c == 0 { self.selected as i32 } else { 40 };
                         let screen = std::mem::replace(&mut self.screen, super::Screen::Inventory);
                         self.menu_ops(&[(Some(600), button, Input::Swap)]);
                         self.screen = screen;
@@ -2158,6 +2232,7 @@ impl Game<'_> {
         let im = im_settings();
         let bypass = bypassed(self);
         let a_down = pad.is_some_and(|p| p.south);
+        let x_down = pad.is_some_and(|p| p.west);
         let cur_open = open.map(|o| (o.pos, o.kind));
         let (mut drag_seen, mut drag_open, mut laser_seen, laser_open) = match vr_player().as_mut() {
             Some(vr) => {
@@ -2174,6 +2249,9 @@ impl Game<'_> {
                     vr.immersive.laser_drag_open = None;
                     *COOLDOWN_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
+                if !x_down {
+                    vr.immersive.x_closed_hold = false;
+                }
                 (
                     vr.immersive.craft_drag_seen,
                     vr.immersive.craft_drag_open,
@@ -2188,7 +2266,18 @@ impl Game<'_> {
         let mut acts = Vec::new();
         for c in 0..2 {
             let h = hands[c];
-            let slot = slots.iter().find(|s| s.contains_point(h)).map(|s| s.id);
+            let phys_slot = slots.iter().find(|s| s.contains_point(h)).map(|s| s.id);
+            let laser_slot = if c == 1
+                && phys_slot.is_none()
+                && open.is_some()
+                && !self.visor_gui_hand(1)
+                && !super::vr_hotbar::vr_hotbar_shown(1)
+            {
+                self.vr_hand_slot(1, &slots)
+            } else {
+                None
+            };
+            let slot = phys_slot.or(laser_slot);
             let block = h.map(|v| v.floor() as i32);
             // Chests and barrels open by their lids (`ChestLidInteractModule`, the barrel's
             // movement hitbox), not a trigger in the block.
@@ -2247,7 +2336,7 @@ impl Game<'_> {
                 rumble(c, 500);
                 continue;
             }
-            let hand_slot = if c == 0 { self.selected as usize } else { 504 };
+            let (hand_slot, _) = self.vr_immersive_hand_slot(c);
             if now[c] && !last[c] {
                 if let Some(hit) = direct {
                     drag_seen[c] = 0;
@@ -2347,6 +2436,50 @@ impl Game<'_> {
         open
     }
 
+    fn vr_immersive_hand_slot(&self, c: usize) -> (usize, i32) {
+        resolve_hand_slot(
+            c,
+            self.selected as usize,
+            self.visor_two_handed(),
+            self.visor_offhand_inventory_slot(),
+        )
+    }
+
+    fn vr_same_container_block(&self, open: Open, pos: [i32; 3]) -> bool {
+        if pos == open.pos {
+            return true;
+        }
+        if open.kind != Container::Chest {
+            return false;
+        }
+        let facing = self.vr_block_property(open.pos, "facing").unwrap_or_default();
+        let chest_type = self.vr_block_property(open.pos, "type").unwrap_or_default();
+        double_chest_peer_pos(open.pos, &facing, &chest_type) == Some(pos)
+    }
+
+    fn vr_close_open_immersive(&mut self, o: Open) {
+        if o.kind != Container::Bag
+            && o.kind != Container::Lectern
+            && (self.container.is_some()
+                || self.craft_size == 3
+                || self.station.is_some()
+                || self.remote.as_ref().is_some_and(|r| r.menu.as_ref().is_some()))
+        {
+            self.close_container();
+        }
+        if o.kind == Container::Lectern && vr_lectern_closed() {
+            self.close_container();
+        }
+        set_open(None);
+        *HIDE_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(vr) = vr_player().as_mut() {
+            vr.immersive.craft_drag_seen = [0; 2];
+            vr.immersive.craft_drag_open = None;
+            vr.immersive.laser_drag_seen = 0;
+            vr.immersive.laser_drag_open = None;
+        }
+    }
+
     /// A press (hand `c`'s trigger, or without VR the use key) on a slot or on a container block.
     fn vr_container_act(
         &mut self,
@@ -2357,19 +2490,20 @@ impl Game<'_> {
     ) -> horizon_client::Result<()> {
         match (slot, on_block) {
             (Some(s), _) => {
-                if let Some(o) = open.as_mut() {
-                    self.vr_container_press(o, s, c);
+                if let Some(o) = open.as_mut()
+                    && self.vr_container_press(o, s, c)
+                {
                     rumble(c, 250);
                 }
             }
             (None, Some((pos, kind))) => match *open {
                 // `ChestInfo.nextRow`: the trigger on an open chest cycles its rows (0 -> 1 -> 2 -> 0)
                 // instead of closing on the last row; single-row containers (e.g. hopper) close.
-                Some(o) if o.pos == pos && kind == Container::Chest && next_chest_page(o.page, self.open_container_size()).is_some() => {
+                Some(o) if self.vr_same_container_block(o, pos) && kind == Container::Chest && next_chest_page(o.page, self.open_container_size()).is_some() => {
                     let page = next_chest_page(o.page, self.open_container_size()).unwrap_or(0);
                     *open = Some(Open { page, ..o });
                 }
-                Some(o) if o.pos == pos => {
+                Some(o) if self.vr_same_container_block(o, pos) => {
                     if o.kind != Container::Lectern || vr_lectern_closed() {
                         self.close_container();
                     }
@@ -2413,26 +2547,70 @@ impl Game<'_> {
         set_open(open);
     }
 
-    /// The look's ray from the eye (desktop mode's "hand").
-    fn vr_desktop_ray(&self) -> Option<([f64; 3], [f64; 3])> {
-        // In VR (`rightClickImmersiveInteractionsInVR`) the main hand's laser.
+    /// The ray for hand `c` in VR (0 main, 1 offhand), or the eye look for hand 0 on desktop.
+    fn vr_hand_ray(&self, c: usize) -> Option<([f64; 3], [f64; 3])> {
         if let Some(d) = vr_player().as_ref().and_then(|vr| vr.pre) {
-            let v = d.controller_dir(0);
-            return Some((d.controller_pos(0), [f64::from(v.x), f64::from(v.y), f64::from(v.z)]));
+            let v = d.controller_dir(c);
+            return Some((d.controller_pos(c), [f64::from(v.x), f64::from(v.y), f64::from(v.z)]));
+        }
+        if c != 0 {
+            return None;
         }
         let eye = self.eye_position()?;
         let (y, p) = (f64::from(self.yaw).to_radians(), f64::from(self.pitch).to_radians());
         Some((eye, [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]))
     }
 
-    /// The slot the desktop look points at, nearest first.
-    fn vr_desktop_slot(&self, slots: &[Slot]) -> Option<usize> {
-        let (o, d) = self.vr_desktop_ray()?;
+    /// The slot hand `c`'s laser (or desktop look) points at, nearest first.
+    fn vr_hand_slot(&self, c: usize, slots: &[Slot]) -> Option<usize> {
+        let (o, d) = self.vr_hand_ray(c)?;
         slots
             .iter()
             .filter_map(|s| s.ray_hit(o, d, 5.0).map(|t| (t, s.id)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| x.1)
+    }
+
+    /// The slot the desktop look (or VR main-hand laser) points at, nearest first.
+    fn vr_desktop_slot(&self, slots: &[Slot]) -> Option<usize> {
+        self.vr_hand_slot(0, slots)
+    }
+
+    /// Offhand (`X`) use hook: if pointing at the active ImmersiveMC station, close it without
+    /// opening a vanilla window on top; if pointing at a different container, close the active
+    /// ImmersiveMC station first so the vanilla window opens cleanly without stacking.
+    pub(crate) fn vr_immersive_offhand_use_hook(&mut self) -> bool {
+        if OWN_USE.load(std::sync::atomic::Ordering::Relaxed)
+            || !im_active()
+            || self.screen != super::Screen::Playing
+            || horizon_vr::poses().is_none()
+        {
+            return false;
+        }
+        if vr_player().as_ref().is_some_and(|vr| vr.immersive.x_closed_hold) {
+            return true;
+        }
+        let Some(o) = open_now() else { return false };
+        let hit = self
+            .vr_hand_ray(1)
+            .and_then(|(origin, dir)| self.clip_targeting_ray(origin, dir, self.block_reach));
+        let same_block = hit.is_some_and(|h| self.vr_same_container_block(o, h.pos));
+        let same_slot = !same_block
+            && o.kind != Container::Bag
+            && self.vr_hand_slot(1, &self.vr_container_layout(o)).is_some();
+        if same_block || same_slot {
+            self.vr_close_open_immersive(o);
+            if let Some(vr) = vr_player().as_mut() {
+                vr.immersive.x_closed_hold = true;
+            }
+            rumble(1, 250);
+            return true;
+        }
+        if hit.is_some_and(|h| is_vanilla_menu_block(&self.vr_block_name(h.pos))) {
+            self.vr_close_open_immersive(o);
+            return false;
+        }
+        false
     }
 
     /// `use_with_hand`'s first word (ImmersiveMC's `ClientLogicSubscriber.onClick`): true when
@@ -2549,27 +2727,31 @@ impl Game<'_> {
         Some((pages, page))
     }
 
-    /// A trigger on a slot or a pseudo slot of the open immersive.
-    fn vr_container_press(&mut self, o: &mut Open, slot: usize, c: usize) {
+    /// A trigger on a slot or a pseudo slot of the open immersive. Returns whether it acted.
+    fn vr_container_press(&mut self, o: &mut Open, slot: usize, c: usize) -> bool {
         // `setHeldImage`: with grab beacon a power's picture stays in the hand that chose it.
         if (710..=716).contains(&slot) && o.kind == Container::Beacon && grab_beacon() {
             *BEACON_HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((c, slot));
         }
         match slot {
             // `ImmersiveBag`: the next row of the inventory (wraps 0 -> 1 -> 2 -> 0).
-            730 => o.page = (o.page + 1) % 3,
+            730 => {
+                o.page = (o.page + 1) % 3;
+                true
+            }
             // `LecternMenu` buttons 1 (previous page) and 2 (next page).
             // ImmersiveMC shows two pages at a time, so a turn moves two.
             740 | 741 => {
-                let Some((pages, page)) = self.vr_lectern_book(o.pos) else { return };
+                let Some((pages, page)) = self.vr_lectern_book(o.pos) else { return false };
                 let next = slot == 741;
                 if (next && page + 2 >= pages.len()) || (!next && page == 0) {
-                    return;
+                    return false;
                 }
                 for _ in 0..if next { 2.min(pages.len() - 1 - page) } else { 2.min(page) } {
                     self.lectern_button((o.pos[0], o.pos[1], o.pos[2]), if next { 2 } else { 1 });
                 }
                 *TURN.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), next));
+                true
             }
             // `BeaconScreen`'s power buttons, as `beacon_click` picks them.
             710..=715 => {
@@ -2586,23 +2768,32 @@ impl Game<'_> {
                     } else {
                         o.sel[1] = Some(e);
                     }
+                    true
+                } else {
+                    false
                 }
             }
             716 => {
                 if self.beacon_levels() >= 4 && o.sel[0].is_some() {
                     o.sel[1] = o.sel[0];
+                    true
+                } else {
+                    false
                 }
             }
             717 => {
                 // Grab beacon: only with a picture in hand, put into the beacon.
                 if grab_beacon() && BEACON_HELD.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-                    return;
+                    return false;
                 }
                 let paid = self.station.as_ref().is_some_and(|s| s.inputs[0].is_some());
                 if paid && o.sel[0].is_some() {
                     self.confirm_beacon(o.sel);
                     self.close_container();
                     *BEACON_HELD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    true
+                } else {
+                    false
                 }
             }
             _ => self.vr_container_swap(o.kind, slot, c),
@@ -2671,10 +2862,22 @@ impl Game<'_> {
     /// `ChestHandler.swap` / `FurnaceHandler.swap` / `CraftingHandler.swap` as menu clicks: the
     /// hand's stack and the slot's change places; one item goes into a crafting grid; a result
     /// is taken out (shift-click).
-    fn vr_container_swap(&mut self, kind: Container, slot: usize, c: usize) {
+    fn vr_container_swap(&mut self, kind: Container, slot: usize, c: usize) -> bool {
         use horizon_client::menu::Input;
-        let hand = if c == 0 { self.selected as usize } else { 504 };
-        let button = if c == 0 { self.selected as i32 } else { 40 };
+        let (hand, button) = if c == 1
+            && self.visor_two_handed()
+            && self.visor_offhand_inventory_slot().is_none()
+            && self.slot_view(slot).is_some()
+        {
+            if let Some(s) = (0..9).find(|&s| s != self.selected && self.slot_view(s).is_none()) {
+                super::vr_hotbar::vr_set_offhand_slot(s as i32);
+                (s, s as i32)
+            } else {
+                self.vr_immersive_hand_slot(c)
+            }
+        } else {
+            self.vr_immersive_hand_slot(c)
+        };
         let held = self.slot_view(hand).is_some();
         // `ETableHandler.swap` past the item slots: enchant with option `slot - 700`.
         if slot >= 700 {
@@ -2694,18 +2897,20 @@ impl Game<'_> {
                 self.screen = screen;
             }
             self.click_enchant(slot - 700);
-            return;
+            return true;
         }
+        let can_pickup = can_pickup_hand_slot(kind, hand);
         let ops: Vec<(Option<usize>, i32, Input)> = match (kind, slot) {
             (Container::Crafting, 200) | (Container::Furnace, 302) | (_, 650) => {
                 vec![(Some(slot), 0, Input::QuickMove)]
             }
-            (Container::Crafting, 100..=108) | (Container::Bag, 100..=103) if held => {
+            (Container::Crafting, 100..=108) | (Container::Bag, 100..=103) if held && can_pickup => {
                 vec![(Some(hand), 0, Input::Pickup), (Some(slot), 1, Input::Pickup), (Some(hand), 0, Input::Pickup)]
             }
             // `SwapUtil.handleSwap` merges the same item into the slot: pick up, drop all on the
             // slot (it stacks), put the rest back.
             _ if held
+                && can_pickup
                 && self
                     .slot_view(slot)
                     .zip(self.slot_view(hand))
@@ -2715,6 +2920,7 @@ impl Game<'_> {
             }
             // `CrouchMode.SWAP_ALL`: standing puts one item in, crouching swaps the stacks.
             _ if held
+                && can_pickup
                 && im_settings().crouch == Crouch::SwapAll
                 && !self.player.as_ref().is_some_and(|p| p.shift_key_down)
                 && self.slot_view(slot).is_none() =>
@@ -2725,8 +2931,9 @@ impl Game<'_> {
         };
         // A server's menu clicks are sent while its screen is up; it is, unseen.
         let screen = std::mem::replace(&mut self.screen, super::Screen::Inventory);
-        self.menu_ops(&ops);
+        let ok = self.menu_ops(&ops);
         self.screen = screen;
+        ok
     }
 
     /// The open container's slot items floating where they are touched.
@@ -2755,7 +2962,7 @@ impl Game<'_> {
         // `HeldImageImmersive`: a held map shown big above the hand, facing the head.
         if let Some(data) = data {
             for c in 0..2 {
-                let stack = if c == 0 { self.held().cloned() } else { self.offhand.clone() };
+                let stack = self.vr_hand_stack(c);
                 let Some(id) = stack.as_ref().and_then(super::maps::map_id) else { continue };
                 let h = data.controller_pos(c);
                 let head = data.hmd_pos();
@@ -2825,11 +3032,26 @@ impl Game<'_> {
             }
         }
         let hands = vr_player().as_ref().and_then(|vr| vr.pre).map(|d| [d.controller_pos(0), d.controller_pos(1)]);
-        // Without VR the look points at one (desktop mode).
-        let looked = if hands.is_none() { self.vr_desktop_slot(&slots) } else { None };
+        let looked_main = if hands.is_none() || im_settings().right_click_vr {
+            self.vr_hand_slot(0, &slots)
+        } else {
+            None
+        };
+        let looked_off = if hands.is_some()
+            && !self.visor_gui_hand(1)
+            && !super::vr_hotbar::vr_hotbar_shown(1)
+        {
+            self.vr_hand_slot(1, &slots)
+        } else {
+            None
+        };
         let hovered: Vec<bool> = slots
             .iter()
-            .map(|s| looked == Some(s.id) || hands.is_some_and(|h| h.iter().any(|h| s.contains_point(*h))))
+            .map(|s| {
+                looked_main == Some(s.id)
+                    || looked_off == Some(s.id)
+                    || hands.is_some_and(|h| h.iter().any(|h| s.contains_point(*h)))
+            })
             .collect();
         let tuples: Vec<_> = slots.iter().map(|s| (s.id, s.at)).collect();
         let mut texts = self.vr_immersive_texts(open, &tuples);
@@ -3299,5 +3521,70 @@ mod tests {
         let lo_half = 0.1 / 2.0;
         assert!(cycle_center + cycle_half < bag_rim);
         assert!(cycle_center + cycle_half < lo_center - lo_half);
+    }
+    #[test]
+    fn offhand_slot_resolution_two_handed_and_vanilla() {
+        assert_eq!(resolve_hand_slot(0, 3, true, Some(5)), (3, 3));
+        assert_eq!(resolve_hand_slot(0, 3, false, None), (3, 3));
+        assert_eq!(resolve_hand_slot(1, 3, true, Some(5)), (5, 5));
+        assert_eq!(resolve_hand_slot(1, 3, true, None), (504, 40));
+        assert_eq!(resolve_hand_slot(1, 3, false, Some(5)), (504, 40));
+    }
+    #[test]
+    fn double_chest_peer_pos_matches_both_halves() {
+        assert_eq!(double_chest_peer_pos([0, 64, 0], "north", "single"), None);
+        let right = double_chest_peer_pos([0, 64, 0], "north", "right");
+        assert_eq!(right, Some([-1, 64, 0]));
+        assert_eq!(double_chest_peer_pos(right.unwrap(), "north", "left"), Some([0, 64, 0]));
+        let south_right = double_chest_peer_pos([10, 64, 10], "south", "right");
+        assert_eq!(south_right, Some([11, 64, 10]));
+        assert_eq!(double_chest_peer_pos(south_right.unwrap(), "south", "left"), Some([10, 64, 10]));
+    }
+    #[test]
+    fn pickup_hand_slot_guard_allows_504_only_in_bag() {
+        assert!(!can_pickup_hand_slot(Container::Chest, 504));
+        assert!(!can_pickup_hand_slot(Container::Crafting, 504));
+        assert!(!can_pickup_hand_slot(Container::Furnace, 504));
+        assert!(can_pickup_hand_slot(Container::Bag, 504));
+        for kind in [Container::Chest, Container::Crafting, Container::Furnace, Container::Bag] {
+            for slot in 0..9 {
+                assert!(can_pickup_hand_slot(kind, slot));
+            }
+        }
+    }
+    #[test]
+    fn vanilla_menu_block_classification() {
+        for block in [
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:ender_chest",
+            "minecraft:barrel",
+            "minecraft:white_shulker_box",
+            "minecraft:hopper",
+            "minecraft:furnace",
+            "minecraft:smoker",
+            "minecraft:blast_furnace",
+            "minecraft:crafting_table",
+            "minecraft:brewing_stand",
+            "minecraft:anvil",
+            "minecraft:chipped_anvil",
+            "minecraft:damaged_anvil",
+            "minecraft:smithing_table",
+            "minecraft:grindstone",
+            "minecraft:enchanting_table",
+            "minecraft:beacon",
+            "minecraft:lectern",
+            "minecraft:dispenser",
+            "minecraft:dropper",
+            "minecraft:crafter",
+            "minecraft:loom",
+            "minecraft:stonecutter",
+            "minecraft:cartography_table",
+        ] {
+            assert!(is_vanilla_menu_block(block), "{block}");
+        }
+        for block in ["minecraft:stone", "minecraft:sand", "minecraft:oak_leaves", "minecraft:oak_planks"] {
+            assert!(!is_vanilla_menu_block(block), "{block}");
+        }
     }
 }

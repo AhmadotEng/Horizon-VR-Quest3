@@ -134,6 +134,19 @@ pub(crate) fn vr_offhand_slot() -> i32 {
     task(|t| t.slot_offhand)
 }
 
+/// Selects the offhand's hotbar slot in two-handed VR (if valid and distinct from main).
+pub(crate) fn vr_set_offhand_slot(slot: i32) {
+    if !valid_offhand_slot(slot) {
+        return;
+    }
+    task(|t| {
+        if slot != t.slot_main {
+            t.slot_offhand = slot;
+            t.slot_offhand_back = NULL;
+        }
+    });
+}
+
 // VRLocalPlayerImpl.setOffhandSlot accepts the empty sentinel or a hotbar slot.
 fn valid_offhand_slot(slot: i32) -> bool {
     slot == NOT_SELECTED || (0..9).contains(&slot)
