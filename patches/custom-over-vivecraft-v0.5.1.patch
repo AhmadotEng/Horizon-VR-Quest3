@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
-index 1522c52dfd..8d01b8d4c9 100644
+index 1522c52dfd..bb7f520d6f 100644
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
 @@ -7758,8 +7758,13 @@ impl Renderer {
@@ -24,7 +24,52 @@ index 1522c52dfd..8d01b8d4c9 100644
                      && !pack_terrain
                      && self.multi_draw
                      // Occlusion is found from the camera, not the mirror's eye.
-@@ -9261,12 +9267,16 @@ impl Renderer {
+@@ -8104,10 +8110,16 @@ impl Renderer {
+         // (`gpu_fading`), those without a record and those past the distance (far terrain's
+         // cutout, and columns leaving).
+         let from = resident::camera_column(camera);
++        // In active VR the desktop world pass is skipped (`skip_desktop_world`): the window
++        // shows only the HUD over a cleared target and the eyes draw their own views. The
++        // window camera's walk and instances stay (the eyes' view draws start after them), but
++        // its draw lists and translucent sorting are not built: nothing would draw them.
++        let shown: &[resident::Visible] = if skip_desktop_world { &[] } else { &visible };
++        let shown_lods: &[lod::Visible] = if skip_desktop_world { &[] } else { &visible_lods };
+         // Listed sections whose solid quads the pass draws: it counts them among the
+         // sections it kept.
+         let mut gpu_solid = 0;
+-        for (i, v) in visible.iter().enumerate() {
++        for (i, v) in shown.iter().enumerate() {
+             let s = self.sections.get(v.slot);
+             if gpu_frame
+                 && s.gpu_draws_solid(crate::streaming::in_view_distance(
+@@ -8178,7 +8190,7 @@ impl Renderer {
+         }
+         // Distant terrain tiles are occlusion tested as sections are, with their meshes'
+         // bounds, but for those fading or with a stand-in (`lod::Tile::cull_bounds`).
+-        for (i, v) in visible_lods.iter().enumerate() {
++        for (i, v) in shown_lods.iter().enumerate() {
+             let tile = &self.lods[&v.key];
+             let s = tile.drawn();
+             let index = visible.len() + i;
+@@ -8270,7 +8282,7 @@ impl Renderer {
+         let count = visible.len() + visible_lods.len();
+         let budget = (count / 8).max(15).min(count);
+         self.translucency_cursor %= count.max(1);
+-        for (i, v) in visible.iter().enumerate().rev() {
++        for (i, v) in shown.iter().enumerate().rev() {
+             let s = self.sections.get_mut(v.slot);
+             if let Some((index_page, index_start)) = s.sorted_indices {
+                 let nearby = (v.key.0 - camera_section.0).abs() <= 2
+@@ -8312,7 +8324,7 @@ impl Renderer {
+         // Sections went back to front (`visible` is sorted by distance, then
+         // key): tiles' water only needs sorting in when there is some.
+         let section_translucent = self.translucent_draws.len();
+-        for (i, v) in visible_lods.iter().enumerate() {
++        for (i, v) in shown_lods.iter().enumerate() {
+             let instance = visible.len() + i;
+             let tile = self.lods.get_mut(&v.key).expect("visible resident tile");
+             let s = tile.drawn_mut();
+@@ -9261,12 +9273,16 @@ impl Renderer {
                  .as_ref()
                  .and_then(|p| p.1.as_ref())
                  .is_some_and(|p| p.has_weather());
@@ -47,7 +92,7 @@ index 1522c52dfd..8d01b8d4c9 100644
          let (world_view, world_depth) = match &scaled {
              Some((color, depth)) => (color, depth),
              None => (&view_target, &self.depth),
-@@ -9277,14 +9287,15 @@ impl Renderer {
+@@ -9277,14 +9293,15 @@ impl Renderer {
          // The hand draws at the end of the world pass, after a depth reset, when nothing runs
          // between them (a scaled world's post pass, HDR's world copy, a native mod's
          // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
@@ -65,7 +110,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              let size = self
                  .world_post
                  .size()
-@@ -9323,7 +9334,7 @@ impl Renderer {
+@@ -9323,7 +9340,7 @@ impl Renderer {
                      [water_mask_quads > 0, cloud_quads > 0],
                  );
          }
@@ -74,7 +119,7 @@ index 1522c52dfd..8d01b8d4c9 100644
          let cull = self.cull.as_ref().filter(|_| culling && solid_draws > 0);
          let pack_sky_clear = pack_draws_sky
              .then(|| self.pack_post.as_ref().and_then(|p| p.1.as_ref()))
-@@ -9373,6 +9384,7 @@ impl Renderer {
+@@ -9373,6 +9390,7 @@ impl Renderer {
          }
          // One of Horizon's own packs: its shadow passes, from the shadow camera's lists.
          if !frame.title
@@ -82,7 +127,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              && let Some(native) = &mut self.external
          {
              let lists = shadow_view.is_some().then(|| external::ShadowLists {
-@@ -9460,7 +9472,7 @@ impl Renderer {
+@@ -9460,7 +9478,7 @@ impl Renderer {
                  copy.before_world(&self.device, &mut encoder, scene.as_ref());
              }
          }
@@ -91,7 +136,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              native.draw_sky_pass(external::SkyPass {
                  device: &self.device,
                  encoder: &mut encoder,
-@@ -9475,7 +9487,7 @@ impl Renderer {
+@@ -9475,7 +9493,7 @@ impl Renderer {
          // camera mirrored about the water plane sees it, into a half-resolution target the
          // material stage samples as `reflection`.
          let mut reflection = None;
@@ -100,7 +145,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              let world = self
                  .world_post
                  .size()
-@@ -9585,7 +9597,7 @@ impl Renderer {
+@@ -9585,7 +9603,7 @@ impl Renderer {
          }
          // One of Horizon's own packs: the mirror its material reads, and its copies of the world
          // before translucent terrain and its surface target, the size of this frame's targets.
@@ -109,7 +154,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              native.prepare_world_targets(external::WorldTargets {
                  device: &self.device,
                  encoder: &mut encoder,
-@@ -9642,11 +9654,11 @@ impl Renderer {
+@@ -9642,11 +9660,11 @@ impl Renderer {
                  .page_buffers()
                  .all(|(page, _)| page < visbuffer::MAX_PAGES)
              && self.visbuf.is_some();
@@ -123,7 +168,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              let attachments = [Some(wgpu::RenderPassColorAttachment {
                  view: world_view,
                  resolve_target: None,
-@@ -10753,11 +10765,55 @@ impl Renderer {
+@@ -10753,11 +10771,55 @@ impl Renderer {
          #[cfg(feature = "vr")]
          {
              self.eye_packs.frame = None;
@@ -180,7 +225,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              let size = self.world_post.size().unwrap_or([1, 1]);
              let weather = match &self.hud.atlas_texture {
                  Some(atlas) if pack_draws_weather => self
-@@ -10995,9 +11051,11 @@ impl Renderer {
+@@ -10995,9 +11057,11 @@ impl Renderer {
                  },
              });
          } else {
@@ -194,7 +239,7 @@ index 1522c52dfd..8d01b8d4c9 100644
          }
          // A 0.2 pack in SDR: its picture finishes on 8 bits before the hand, the camera overlays
          // and the HUD draw over it (`overlay_format`).
-@@ -11139,7 +11197,12 @@ impl Renderer {
+@@ -11139,7 +11203,12 @@ impl Renderer {
          // Frame generation presents its own frames (`frame_gen.present` below).
          // A `screenshot-sequence` frame is submitted here, so it can wait for it to
          // finish.
@@ -208,7 +253,7 @@ index 1522c52dfd..8d01b8d4c9 100644
              && frame.pack.frame_timing.is_none()
              && fg_frames.is_none()
              && hdr_readback.is_none()
-@@ -11194,6 +11257,10 @@ impl Renderer {
+@@ -11194,6 +11263,10 @@ impl Renderer {
              self.first_frame = FirstFrame::Drawn;
          }
          let submission = crate::spans::time("submit", || self.queue.submit([commands]));
@@ -219,7 +264,7 @@ index 1522c52dfd..8d01b8d4c9 100644
          if let Some(read) = after.or_else(|| self.after_submit()) {
              read();
          }
-@@ -11205,7 +11272,8 @@ impl Renderer {
+@@ -11205,7 +11278,8 @@ impl Renderer {
          if let Some(timer) = &mut self.own_timing {
              timer.submitted(&self.queue);
          }
@@ -264,10 +309,95 @@ index 72bb4615fe..824dcf3ee3 100644
 +    }
  }
 diff --git a/crates/horizon-client-render/src/gfx/view_sections.rs b/crates/horizon-client-render/src/gfx/view_sections.rs
-index 0c08790e1d..e749e5c1f1 100644
+index 0c08790e1d..5c6d2c6a47 100644
 --- a/crates/horizon-client-render/src/gfx/view_sections.rs
 +++ b/crates/horizon-client-render/src/gfx/view_sections.rs
-@@ -178,18 +178,20 @@ impl Renderer {
+@@ -7,11 +7,11 @@
+ //! frame's, and its translucent sections go back to front from its own camera.
+ 
+ use super::{
+-    Frame, Frustum, JoinedFrusta, Quads, Renderer, SectionKey, frustum, native_render, resident,
+-    world_views::ViewCamera,
++    Frame, Frustum, JoinedFrusta, Quads, Renderer, SectionKey, facing_runs_from, frustum, native_render,
++    resident, world_views::ViewCamera,
+ };
+ use crate::render_views::{MAX_WORLD_VIEWS, WorldViewRefusalReason, WorldViews};
+-use glam::DVec3;
++use glam::{DVec3, Vec3};
+ 
+ /// This frame's world views, asked once (`Renderer::camera_frustum`, or `render` itself when it
+ /// was not called), each one's sections and where its draws are in the frame's list. The lists
+@@ -25,6 +25,9 @@ pub(super) struct Sections {
+     seen: Option<JoinedFrusta>,
+     /// Each view's sections, nearest its camera first, origins relative to the frame's camera.
+     visible: [Vec<resident::Visible>; MAX_WORLD_VIEWS],
++    /// Each view's eye relative to the frame's camera, for the views whose solid quads are
++    /// culled against it (the VR eyes, when section-side culling is on): `None` draws every face.
++    eyes: [Option<Vec3>; MAX_WORLD_VIEWS],
+     /// Each view's draws in `Renderer::draws`: its solid ones from the first, its translucent
+     /// ones from the second, to the third.
+     pub draws: [[u32; 3]; MAX_WORLD_VIEWS],
+@@ -37,6 +40,7 @@ impl Default for Sections {
+             asked: false,
+             seen: None,
+             visible: Default::default(),
++            eyes: [None; MAX_WORLD_VIEWS],
+             draws: [[0; 3]; MAX_WORLD_VIEWS],
+         }
+     }
+@@ -81,8 +85,9 @@ impl Sections {
+         marks
+     }
+     /// Each view's draws, appended to the frame's `draws` and their `pages` (`Sections::draws`):
+-    /// its sections' solid quads, every face, nearest first, then its translucent sections back
+-    /// to front from its camera. `instance` is the first view section's instance.
++    /// its sections' solid quads, every face, nearest first (a VR eye only the faces turned
++    /// toward it), then its translucent sections back to front from its camera. `instance` is
++    /// the first view section's instance.
+     pub fn push_draws(
+         &mut self,
+         resident: &resident::Resident<super::SectionGpu>,
+@@ -90,11 +95,12 @@ impl Sections {
+         pages: &mut Vec<(u32, Option<u32>)>,
+         mut instance: u32,
+     ) {
+-        for (visible, at) in self.visible.iter().zip(&mut self.draws) {
++        let (visible, eyes, at) = (&self.visible, &self.eyes, &mut self.draws);
++        for ((visible, eye), at) in visible.iter().zip(eyes).zip(at) {
+             let solid = draws.len() as u32;
+             for (i, v) in visible.iter().enumerate() {
+                 let s = resident.get(v.slot);
+-                s.sides.every(Quads::All, |first, quads| {
++                facing_runs_from(&s.sides, *eye, None, v.origin, Quads::All, |first, quads| {
+                     let base = s.solid_base() + first * 4;
+                     draws.push([quads * 6, 1, 0, base, instance + i as u32]);
+                     pages.push((s.page, None));
+@@ -117,20 +123,21 @@ impl Sections {
+ }
+ 
+ /// The sections of `sections` that `view` sees within `radius` chunks of its own camera, with its
+-/// own frustum and nothing more, nearest its camera first, into `out`; their origins relative to
+-/// the frame's camera, `frame_camera`. `far`: the frame's far plane.
++/// own frustum and the reachable predicate, nearest its camera first, into `out`; their origins
++/// relative to the frame's camera, `frame_camera`. `far`: the frame's far plane.
+ fn view_sections<T>(
+     sections: &resident::Resident<T>,
+     view: &native_render::WorldView,
+     frame_camera: DVec3,
+     far: f32,
+     radius: i32,
++    reachable: impl Fn(SectionKey) -> bool,
+     out: &mut Vec<resident::Visible>,
+ ) {
+     let own = Frustum {
+         planes: frustum(ViewCamera::new(view, view.camera, far).own_view_proj),
+     };
+-    sections.visible(view.camera, radius, &own, |_| true, |_, _| false, out);
++    sections.visible(view.camera, radius, &own, reachable, |_, _| false, out);
+     for v in out.iter_mut() {
+         v.origin = resident::origin(v.key, sections.min_y(), frame_camera)
+             .as_vec3()
+@@ -178,18 +185,20 @@ impl Renderer {
              .flatten()
              .filter_map(|(v, id)| v.map(|v| (v, id)));
          #[cfg(feature = "vr")]
@@ -300,7 +430,7 @@ index 0c08790e1d..e749e5c1f1 100644
              }
          }
          sections.asked = true;
-@@ -217,9 +219,9 @@ impl Renderer {
+@@ -217,9 +226,9 @@ impl Renderer {
          radius: i32,
      ) {
          let sections = &mut self.world_views.sections;
@@ -312,6 +442,155 @@ index 0c08790e1d..e749e5c1f1 100644
          #[cfg(not(feature = "vr"))]
          let keep = false;
          if frame.title && sections.asked && !keep {
+@@ -233,11 +242,40 @@ impl Renderer {
+         }
+         sections.asked = false;
+         let views = sections.views.views();
++        // The window camera's occlusion reach, which the VR eyes share: they sit a few cm from
++        // the head camera, whose graph is the one this frame walked by. (`cave_culling` off:
++        // every section is reachable, as the camera's own walk treats it.)
++        let culling = !frame.title && frame.cave_culling;
++        let sides = self.sides_on;
++        let occlusion = &self.occlusion;
+         for (k, out) in sections.visible.iter_mut().enumerate() {
+             out.clear();
++            sections.eyes[k] = None;
+             if let Some(view) = views.get(k) {
+                 let (camera, far) = (frame.camera, frame.depth_far);
+-                view_sections(&self.sections, view, camera, far, radius, out);
++                // VR eyes: the same reachable graph and facing-quad culling as the window's
++                // camera. Other views (portals, mirrors) keep every face.
++                #[cfg(feature = "vr")]
++                let eye_view = horizon_vr::EYE_IDS.contains(&view.id);
++                #[cfg(not(feature = "vr"))]
++                let eye_view = false;
++                if eye_view {
++                    if sides {
++                        let d = view.camera - camera;
++                        sections.eyes[k] = Some(Vec3::new(d.x as f32, d.y as f32, d.z as f32));
++                    }
++                    view_sections(
++                        &self.sections,
++                        view,
++                        camera,
++                        far,
++                        radius,
++                        |key| !culling || occlusion.contains(key),
++                        out,
++                    );
++                } else {
++                    view_sections(&self.sections, view, camera, far, radius, |_| true, out);
++                }
+             }
+         }
+         let visible = std::mem::take(&mut self.world_views.sections.visible);
+@@ -291,13 +329,22 @@ mod tests {
+         view: native_render::WorldView,
+         keys: &[SectionKey],
+         frame_camera: DVec3,
++    ) -> Vec<resident::Visible> {
++        walk_reachable(view, keys, frame_camera, |_| true)
++    }
++    /// What `view` lists of `keys` with the occlusion reach `reachable`.
++    fn walk_reachable(
++        view: native_render::WorldView,
++        keys: &[SectionKey],
++        frame_camera: DVec3,
++        reachable: impl Fn(SectionKey) -> bool,
+     ) -> Vec<resident::Visible> {
+         let mut sections = resident::Resident::default();
+         for &key in keys {
+             sections.insert(key, ());
+         }
+         let mut out = Vec::new();
+-        view_sections(&sections, &view, frame_camera, 1000.0, 8, &mut out);
++        view_sections(&sections, &view, frame_camera, 1000.0, 8, reachable, &mut out);
+         out
+     }
+ 
+@@ -328,4 +375,82 @@ mod tests {
+         assert_eq!(keys, [(0, 10, 2), (0, 10, 1)]);
+         assert_eq!(out[0].origin, [-8.0, -8.0, 132.0]);
+     }
++
++    /// The reachable predicate (the window camera's occlusion graph for the VR eyes) leaves out
++    /// the sections it says nothing reaches.
++    #[test]
++    fn a_view_lists_only_what_the_reachable_predicate_keeps() {
++        let keys = [(0, 10, 2), (0, 10, 1), (0, 10, 4), (-4, 10, 3)];
++        let out = walk_reachable(north(), &keys, DVec3::ZERO, |key| key != (0, 10, 2));
++        let listed: Vec<SectionKey> = out.iter().map(|v| v.key).collect();
++        assert_eq!(listed, [(0, 10, 1)]);
++    }
++
++    /// A section for `push_draws`: `quads` solid quads in two buckets, half facing `+X` at
++    /// `x = 20` (the mesh's first bucket) and half facing `-X` at `x = 4` (the sixth).
++    fn facing_section(quads: u32) -> super::super::SectionGpu {
++        use crate::mesher::Sides;
++        // Non-grouped `Sides`: every bucket's opaque part then its cutout part; only buckets
++        // 0 (`+X`) and 5 (`-X`) hold quads, half of the mesh each.
++        let mut ends = [0u32; 14];
++        let half = quads / 2;
++        ends[..10].fill(half);
++        ends[10..].fill(quads);
++        let mut planes = [0.0f32; 7];
++        planes[0] = 20.0;
++        planes[5] = 4.0;
++        super::super::SectionGpu {
++            page: 0,
++            start: 0,
++            translucent_at: (0, 0),
++            solid: quads,
++            solid_slots: u64::from(quads) * 4,
++            packed: false,
++            packed_far: false,
++            sides: Sides::from_parts(ends, false, false, planes),
++            translucent: 0,
++            sort: super::super::translucency::SortState::new(Vec::new()),
++            sorted_indices: None,
++            flat_id: None,
++            gpu_id: None,
++            gpu_fading: false,
++            fading: None,
++            leaving: None,
++            animated_layers: Box::new([]),
++        }
++    }
++
++    /// A frame's `push_draws` for two eye views of one section: an eye at `+x` draws only the
++    /// section's `+X`-facing quads, one at `-x` only its `-X`-facing quads, and a view with no eye
++    /// (a mod view) every face.
++    #[test]
++    fn an_eye_view_pushes_only_the_faces_turned_toward_it() {
++        let mut resident = resident::Resident::default();
++        resident.insert((0, 10, 2), facing_section(20));
++        let section = resident::Visible {
++            distance: 0,
++            key: (0, 10, 2),
++            slot: 0,
++            origin: [0.0, 0.0, 0.0],
++        };
++        let mut sections = Sections::default();
++        sections.visible[0] = vec![section];
++        sections.visible[1] = vec![section];
++        sections.visible[2] = vec![section];
++        sections.eyes[0] = Some(Vec3::new(30.0, 0.0, 0.0));
++        sections.eyes[1] = Some(Vec3::new(-30.0, 0.0, 0.0));
++        sections.eyes[2] = None;
++        let (mut draws, mut pages) = (Vec::new(), Vec::new());
++        sections.push_draws(&resident, &mut draws, &mut pages, 7);
++        // Solid draws per view: `[first..second]`, and the quads each draw covers.
++        let quads = |[solid, translucent, _]: [u32; 3]| -> Vec<u32> {
++            draws[solid as usize..translucent as usize].iter().map(|d| d[0] / 6).collect()
++        };
++        assert_eq!(quads(sections.draws[0]), [10]);
++        assert_eq!((draws[0][3], draws[0][4]), (0, 7), "the +X bucket, instance 0");
++        assert_eq!(quads(sections.draws[1]), [10]);
++        assert_eq!((draws[1][3], draws[1][4]), (40, 8), "the -X bucket, instance 1");
++        assert_eq!(quads(sections.draws[2]), [20]);
++        assert_eq!(draws[2][4], 9);
++    }
+ }
 diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
 index 5686a4ba9d..2b1a97b55a 100644
 --- a/crates/horizon-client/src/game/interface/options.rs
