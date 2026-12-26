@@ -2543,6 +2543,11 @@ pub fn set_menu_scene(on: bool, panorama: bool, local_offset_seconds: i32) {
     LOCAL_OFFSET.store(local_offset_seconds, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether Visor's 3D main menu room owns the eyes this frame (skipping the title cube panorama).
+pub fn menu_scene_active() -> bool {
+    !screen_mode() && MENU_SCENE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `VRMenuSky`'s inputs this frame: each hand's ray unless it points at the menu panel (Visor
 /// hands focused on a GUI do not paint), its trigger (`ActionLeftMouse`), the clocks.
 fn menu_sky_input(now: u64) -> menu_sky::SkyInput {
@@ -2912,6 +2917,28 @@ impl Running {
             batches.push(menu_scene::floor(2.0, 2.0));
             batches.extend(sky.last(&input));
             batches.extend(sky.aim_previews(&input));
+        }
+        // Grounded 3D backing wall behind the open menu panel so it reads as mounted on a wall.
+        let panel = {
+            let g = GUI.lock().unwrap_or_else(|e| e.into_inner());
+            g.open.then_some(g.panel).flatten().map(|(c, r)| (c, r, g.size))
+        };
+        if let Some((c, r, size)) = panel {
+            batches.push(menu_scene::menu_wall(c, r, size));
+        }
+        // 3D controller laser ray(s) in the menu room.
+        let poses_now = poses();
+        let two = two_handed_cursor();
+        let rays: Vec<_> = (0..2)
+            .filter(|&h| two || h == cursor_hand())
+            .filter_map(|h| {
+                let (_, len) = cursor_focus(h)?;
+                let aim = poses_now?.aim[h]?;
+                Some((aim.translation(), aim.rotation(), len))
+            })
+            .collect();
+        if !rays.is_empty() {
+            batches.push(menu_scene::cursor_rays(&rays));
         }
         // `triggerHapticPulseClick` (`HapticFeedback.UI_CLICK`).
         for (hand, click) in sky.take_haptic_clicks().into_iter().enumerate() {

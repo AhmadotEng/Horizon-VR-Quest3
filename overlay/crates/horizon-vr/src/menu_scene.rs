@@ -160,6 +160,83 @@ pub fn end_floor(width: f32, length: f32) -> Batch {
     b
 }
 
+/// A solid box centered at `center` rotated by `rot` with half-extents `half` in `rgba`.
+fn push_box(b: &mut Batch, center: glam::Vec3, rot: glam::Quat, half: glam::Vec3, rgba: [f32; 4]) {
+    let p = |x: f32, y: f32, z: f32| (center + rot * glam::Vec3::new(x, y, z)).to_array();
+    let (hx, hy, hz) = (half.x, half.y, half.z);
+    let c = [
+        p(-hx, -hy, -hz), p(hx, -hy, -hz), p(hx, hy, -hz), p(-hx, hy, -hz),
+        p(-hx, -hy, hz), p(hx, -hy, hz), p(hx, hy, hz), p(-hx, hy, hz),
+    ];
+    for f in [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]] {
+        b.quad(f.map(|i| Vert { pos: c[i], uv: [0.0; 2], rgba }));
+    }
+}
+
+/// Grounded 3D display wall mounted slightly behind the main menu panel (`z = -0.025`),
+/// extending down to `y = 0` so the menu sits on a wall in the room rather than floating.
+pub fn menu_wall(centre: glam::Vec3, turn: glam::Quat, size: [f32; 2]) -> Batch {
+    let mut b = Batch::new(Tex::White, Blend::Opaque, true, true);
+    let pad_x = 0.10;
+    let pad_top = 0.10;
+    let pad_bottom = 0.08;
+    let hw = size[0] * 0.5 + pad_x;
+    let hh = size[1] * 0.5;
+    let right = turn * glam::Vec3::X;
+    let up = turn * glam::Vec3::Y;
+    let back = turn * glam::Vec3::NEG_Z;
+    let face = |x: f32, y: f32, z: f32| (centre + right * x + up * y + back * z).to_array();
+    let mut q = |x0: f32, x1: f32, y0: f32, y1: f32, z: f32, rgba: [f32; 4]| {
+        b.quad([
+            Vert { pos: face(x0, y0, z), uv: [0.0; 2], rgba },
+            Vert { pos: face(x1, y0, z), uv: [0.0; 2], rgba },
+            Vert { pos: face(x1, y1, z), uv: [0.0; 2], rgba },
+            Vert { pos: face(x0, y1, z), uv: [0.0; 2], rgba },
+        ]);
+    };
+    // Subtle dark backing slab slightly behind the panel and a crisp thin rim around it.
+    q(-hw - 0.02, hw + 0.02, -hh - pad_bottom - 0.02, hh + pad_top + 0.02, 0.045, [0.06, 0.07, 0.09, 1.0]);
+    q(-hw, hw, -hh - pad_bottom, hh + pad_top, 0.025, [0.11, 0.13, 0.17, 1.0]);
+    // Thin side/top border trim framing the screen.
+    let rim = [0.24, 0.28, 0.35, 1.0];
+    q(-hw, hw, hh + pad_top - 0.015, hh + pad_top, 0.022, rim);
+    q(-hw, -hw + 0.015, -hh - pad_bottom, hh + pad_top, 0.022, rim);
+    q(hw - 0.015, hw, -hh - pad_bottom, hh + pad_top, 0.022, rim);
+    // Grounded support wall reaching down to the play-area floor (y = 0).
+    let bot_y = (centre.y - hh - pad_bottom).max(0.0);
+    if bot_y > 0.01 {
+        let base_l = centre + right * (-hw - 0.02) + back * 0.045;
+        let base_r = centre + right * (hw + 0.02) + back * 0.045;
+        let top_l = glam::Vec3::new(base_l.x, centre.y - hh - pad_bottom, base_l.z);
+        let top_r = glam::Vec3::new(base_r.x, centre.y - hh - pad_bottom, base_r.z);
+        let flr_l = glam::Vec3::new(base_l.x, 0.0, base_l.z);
+        let flr_r = glam::Vec3::new(base_r.x, 0.0, base_r.z);
+        let rgba = [0.08, 0.09, 0.12, 1.0];
+        b.quad([
+            Vert { pos: flr_l.to_array(), uv: [0.0; 2], rgba },
+            Vert { pos: flr_r.to_array(), uv: [0.0; 2], rgba },
+            Vert { pos: top_r.to_array(), uv: [0.0; 2], rgba },
+            Vert { pos: top_l.to_array(), uv: [0.0; 2], rgba },
+        ]);
+    }
+    b
+}
+
+/// 3D controller laser rays and compact grip handles drawn in the main menu room.
+pub fn cursor_rays(rays: &[(glam::Vec3, glam::Quat, f32)]) -> Batch {
+    let mut b = Batch::new(Tex::White, Blend::Opaque, true, true);
+    for &(origin, rot, length) in rays {
+        if length <= 0.0 {
+            continue;
+        }
+        let hand_pos = origin + rot * glam::Vec3::new(0.0, 0.0, 0.07);
+        push_box(&mut b, hand_pos, rot, glam::Vec3::new(0.018, 0.012, 0.07), [0.20, 0.22, 0.25, 1.0]);
+        let beam_mid = origin + rot * glam::Vec3::new(0.0, 0.0, -length * 0.5);
+        push_box(&mut b, beam_mid, rot, glam::Vec3::new(0.0022, 0.0022, length * 0.5), [0.95, 0.98, 1.0, 1.0]);
+    }
+    b
+}
+
 /// `RenderEffectsHelper.renderInBlockEffect(alpha)`: black over the whole view. A small box round
 /// the head (`center`, room) stands in for Visor's screen quad: depth always, not written.
 pub fn veil(center: glam::Vec3, alpha: f32) -> Batch {
@@ -224,6 +301,15 @@ mod tests {
         assert_eq!(b.verts[0].pos, [-1.0, 0.0, -1.5]);
         assert_eq!(b.verts[2].uv, [8.0, 12.0]);
         assert_eq!(b.verts[6].pos, [-2.0, -0.005, -2.5]);
+    }
+
+    #[test]
+    fn vr_menu_wall_and_cursor_rays() {
+        let wall = menu_wall(glam::Vec3::new(0.0, 1.3, -1.5), glam::Quat::IDENTITY, [2.0, 1.125]);
+        assert!(!wall.verts.is_empty());
+        assert!(wall.verts.iter().any(|v| v.pos[1] == 0.0));
+        let rays = cursor_rays(&[(glam::Vec3::ZERO, glam::Quat::IDENTITY, 1.5)]);
+        assert_eq!(rays.verts.len(), 72);
     }
 }
 
