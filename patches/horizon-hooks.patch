@@ -2463,7 +2463,7 @@ index f34df37fb5..8b4e72225a 100644
          _ => None,
      };
 diff --git a/crates/horizon-client-render/src/gfx/view_sections.rs b/crates/horizon-client-render/src/gfx/view_sections.rs
-index 3968b93fad..2b0df4fdd3 100644
+index 3968b93fad..9f72b41289 100644
 --- a/crates/horizon-client-render/src/gfx/view_sections.rs
 +++ b/crates/horizon-client-render/src/gfx/view_sections.rs
 @@ -7,11 +7,11 @@
@@ -2614,7 +2614,7 @@ index 3968b93fad..2b0df4fdd3 100644
      for v in out.iter_mut() {
          v.origin = resident::origin(v.key, sections.min_y(), frame_camera)
              .as_vec3()
-@@ -138,6 +183,40 @@ fn view_sections<T>(
+@@ -138,6 +183,47 @@ fn view_sections<T>(
      }
  }
  
@@ -2652,10 +2652,17 @@ index 3968b93fad..2b0df4fdd3 100644
 +    super::camera_section(a, min_y) == super::camera_section(b, min_y)
 +}
 +
++/// Whether VR eyes cull the solid quads turned away from each eye (`HORIZON_VR_EYE_SIDES=0`
++/// draws every face, for A/B checks).
++fn eye_sides_enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("HORIZON_VR_EYE_SIDES").as_deref() != Ok("0"))
++}
++
  impl Renderer {
      /// The last frame's world views' section draws, all of them together (its own:
      /// `section_draws`).
-@@ -158,12 +237,42 @@ impl Renderer {
+@@ -158,12 +244,42 @@ impl Renderer {
      pub(super) fn ask_world_views(
          &mut self,
          camera: DVec3,
@@ -2698,7 +2705,7 @@ index 3968b93fad..2b0df4fdd3 100644
          sections.asked = true;
          let views = sections.views.views().iter().map(|v| Frustum {
              planes: super::frustum(ViewCamera::new(v, camera, far).view_proj),
-@@ -189,22 +298,71 @@ impl Renderer {
+@@ -189,22 +305,73 @@ impl Renderer {
          radius: i32,
      ) {
          let sections = &mut self.world_views.sections;
@@ -2720,7 +2727,9 @@ index 3968b93fad..2b0df4fdd3 100644
          }
          sections.asked = false;
          let views = sections.views.views();
-+        let sides = self.sides_on;
++        // Eye views cull the solid quads turned away from each eye; `HORIZON_VR_EYE_SIDES=0`
++        // pushes every face instead (one draw per section), for A/B checks.
++        let sides = self.sides_on && eye_sides_enabled();
 +        // The window camera's occlusion graph: searched from the camera's section. An eye in
 +        // that same section can read its reach (the graph is per section, not per position);
 +        // an eye in another section (crouched or room-scale away from the body camera) lists
@@ -2773,7 +2782,7 @@ index 3968b93fad..2b0df4fdd3 100644
              }
          }
          let visible = std::mem::take(&mut self.world_views.sections.visible);
-@@ -295,4 +453,125 @@ mod tests {
+@@ -295,4 +462,125 @@ mod tests {
          assert_eq!(keys, [(0, 10, 2), (0, 10, 1)]);
          assert_eq!(out[0].origin, [-8.0, -8.0, 132.0]);
      }
@@ -11874,6 +11883,53 @@ index 9b2fdd01b6..d37543f3af 100644
              }
              self.renderer = Some(renderer);
              self.apply_ui_settings();
+diff --git a/crates/horizon-client/src/game/world/world_update.rs b/crates/horizon-client/src/game/world/world_update.rs
+index 3b24b71c52..a2c16de5e6 100644
+--- a/crates/horizon-client/src/game/world/world_update.rs
++++ b/crates/horizon-client/src/game/world/world_update.rs
+@@ -163,12 +163,18 @@ impl Game<'_> {
+             self.clear_lod();
+             self.all_sections_changed();
+         }
+-        horizon_client::spans::time("prepare_lod", || self.prepare_lod());
++        // Far terrain's LOD tiles are drawn by the window camera's world pass, which the renderer
++        // skips while active VR draws the world through the headset's eyes (`panel_clear_wanted`):
++        // skip the far-terrain preparation, updates and uploads then too, and their workers.
++        let vr_skips_lods = horizon_vr::panel_clear_wanted();
++        if !vr_skips_lods {
++            horizon_client::spans::time("prepare_lod", || self.prepare_lod());
++        }
+         // The columns the single-player server changed in bulk without sending them, which far terrain still drew
+         // as this window last saw them: summarized again (taken every tick, far terrain on or off, so none waits).
+         if self.remote.is_some() {
+             let changed = horizon_client::lan::handoff::take_changed();
+-            if let Some(lod) = &mut self.lod {
++            if !vr_skips_lods && let Some(lod) = &mut self.lod {
+                 for chunk in changed {
+                     let column = (chunk.x, chunk.z);
+                     if self.world.chunks.contains_key(&column) {
+@@ -259,7 +265,9 @@ impl Game<'_> {
+         for chunk in &unloaded {
+             self.world.modified.unloaded(&(chunk.x, chunk.z));
+         }
+-        if let Some(lod) = &mut self.lod {
++        if !vr_skips_lods
++            && let Some(lod) = &mut self.lod
++        {
+             self.lod_observe
+                 .extend(uploads.iter().map(|(key, _)| (key.0, key.2)));
+             for chunk in &unloaded {
+@@ -420,7 +428,9 @@ impl Game<'_> {
+             renderer.set_terrain_loading(
+                 arriving || (meshing && self.view_arrival.recent(now)) || sampling,
+             );
+-            if let (Some(lod), Some(player)) = (&mut self.lod, &self.player) {
++            if !vr_skips_lods
++                && let (Some(lod), Some(player)) = (&mut self.lod, &self.player)
++            {
+                 let lod_distance =
+                     horizon_client::graphics::lod_distance_capped(far_distance, &renderer.info);
+                 lod.set_near_loading(self.streaming.terrain_loading());
 diff --git a/crates/horizon-client/src/item_activation.rs b/crates/horizon-client/src/item_activation.rs
 index 22a841819a..929e87d520 100644
 --- a/crates/horizon-client/src/item_activation.rs

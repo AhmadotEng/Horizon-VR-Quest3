@@ -3383,6 +3383,9 @@ pub fn eye_drawn(
                 | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         }));
+        if let Some(blit) = run.depth_blit.as_mut() {
+            blit.invalidate();
+        }
     }
     let held = held.as_ref().expect("made above");
     encoder.copy_texture_to_texture(color.as_image_copy(), held.as_image_copy(), color.size());
@@ -3676,6 +3679,19 @@ struct PanelBlit {
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// Per-call resources reused by `draw_cached` (indexed by the caller's slot): a uniform
+    /// buffer each, the bind group over the source picture and the target view. `generation`
+    /// is bumped by `invalidate` when the source or target pictures are replaced, rebuilding
+    /// them on next use.
+    slots: Vec<BlitSlot>,
+    generation: u64,
+}
+
+struct BlitSlot {
+    uniform: wgpu::Buffer,
+    bind: Option<wgpu::BindGroup>,
+    target: Option<wgpu::TextureView>,
+    made_at: u64,
 }
 
 impl Running {
@@ -3694,7 +3710,6 @@ impl Running {
         if self.depth_blit.as_ref().is_none_or(|b| b.format != target.format()) {
             self.depth_blit = Some(PanelBlit::new(device, target.format(), true));
         }
-        let blit = self.depth_blit.as_ref().expect("made above");
         let (room, cam) = (self.room, self.eye_cameras[eye]);
         let clip = |centre: glam::Vec3, turn: glam::Quat, w: f32, h: f32| {
             [(-0.5, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)].map(|(x, y)| {
@@ -3704,11 +3719,30 @@ impl Running {
         };
         let viewport = [0.0, 0.0, target.width() as f32, target.height() as f32];
         let light = |of| overlay_light(of).map_or([1.0; 3], |l| light_factor(l, target.format()));
-        if let Some(held) = self.held.as_ref() {
+        // A slot per draw in this frame: both eyes' calls share one command encoder and each
+        // needs its own uniform contents.
+        let mut slot = eye * 32;
+        if let Some(held) = self.held.clone() {
             let panel = GUI.lock().unwrap_or_else(|e| e.into_inner()).panel;
             for (c, t, w, h, rect, of) in panel_specs([held.width(), held.height()], panel, hud_shown()) {
                 if matches!(of, Lit::Depth(_)) {
-                    blit.draw(device, encoder, held, &target, viewport, clip(c, t, w, h), rect, Some(depth), light(of));
+                    let corners = clip(c, t, w, h);
+                    if let Some(blit) = self.depth_blit.as_mut() {
+                        blit.draw_cached(
+                            device,
+                            queue,
+                            encoder,
+                            &held,
+                            &target,
+                            viewport,
+                            corners,
+                            rect,
+                            Some(depth),
+                            light(of),
+                            slot,
+                        );
+                    }
+                    slot += 1;
                 }
             }
         }
@@ -3741,21 +3775,43 @@ impl Running {
                         view_formats: &[],
                     });
                     self.button_textures.push((b.id.clone(), (u64::MAX, false), texture));
+                    if let Some(blit) = self.depth_blit.as_mut() {
+                        blit.invalidate();
+                    }
                     self.button_textures.len() - 1
                 }
             };
-            let (_, held, texture) = &mut self.button_textures[k];
-            if *held != (generation, hovered) {
-                queue.write_texture(
-                    texture.as_image_copy(),
-                    &pixels,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
-                    wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
-                );
-                *held = (generation, hovered);
-            }
+            let texture = {
+                let (_, held, texture) = &mut self.button_textures[k];
+                if *held != (generation, hovered) {
+                    queue.write_texture(
+                        texture.as_image_copy(),
+                        &pixels,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
+                        wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
+                    );
+                    *held = (generation, hovered);
+                }
+                texture.clone()
+            };
             let rect = [0, 0, px as i32, px as i32];
-            blit.draw(device, encoder, texture, &target, viewport, clip(b.pos, b.rot, b.width, b.width), rect, Some(depth), light(Lit::Depth(overlay_options::Overlay::Piece(b.piece))));
+            let corners = clip(b.pos, b.rot, b.width, b.width);
+            if let Some(blit) = self.depth_blit.as_mut() {
+                blit.draw_cached(
+                    device,
+                    queue,
+                    encoder,
+                    &texture,
+                    &target,
+                    viewport,
+                    corners,
+                    rect,
+                    Some(depth),
+                    light(Lit::Depth(overlay_options::Overlay::Piece(b.piece))),
+                    slot,
+                );
+            }
+            slot += 1;
         }
     }
 }
@@ -3833,7 +3889,86 @@ impl PanelBlit {
             multiview_mask: None,
             cache: None,
         });
-        Self { format, pipeline, layout }
+        Self { format, pipeline, layout, slots: Vec::new(), generation: 0 }
+    }
+
+    /// The cached source views, bind groups and target views must be rebuilt (a source or
+    /// target picture was replaced).
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// `draw` through cached per-slot resources: the uniform buffer is updated in place and
+    /// the source view, bind group and target view are made once per generation. `slot`
+    /// distinguishes simultaneous draws in one command encoder (each has its own uniform).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cached(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture,
+        target: &wgpu::Texture,
+        viewport: [f32; 4],
+        corners: [glam::Vec4; 4],
+        rect: [i32; 4],
+        depth: Option<&wgpu::TextureView>,
+        light: [f32; 3],
+        slot: usize,
+    ) {
+        while self.slots.len() <= slot {
+            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Horizon VR mirror panel"),
+                size: 96,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.slots.push(BlitSlot { uniform, bind: None, target: None, made_at: u64::MAX });
+        }
+        let mut data = [0f32; 24];
+        for (k, c) in corners.iter().enumerate() {
+            data[k * 4..k * 4 + 4].copy_from_slice(&c.to_array());
+        }
+        data[16..20].copy_from_slice(&rect.map(|v| v as f32));
+        data[20..23].copy_from_slice(&light);
+        let generation = self.generation;
+        let Self { layout, pipeline, slots, .. } = self;
+        let s = &mut slots[slot];
+        queue.write_buffer(&s.uniform, 0, bytemuck::cast_slice(&data));
+        if s.bind.is_none() || s.made_at != generation {
+            let src_view = src.create_view(&Default::default());
+            s.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Horizon VR mirror panel"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: s.uniform.as_entire_binding() },
+                ],
+            }));
+            s.target = Some(target.create_view(&Default::default()));
+            s.made_at = generation;
+        }
+        let target_view = s.target.as_ref().expect("made above");
+        let bind = s.bind.as_ref().expect("made above");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Horizon VR mirror panel"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind, &[]);
+        pass.set_viewport(viewport[0], viewport[1], viewport[2], viewport[3], 0.0, 1.0);
+        pass.draw(0..6, 0..1);
     }
 
     /// Draws `rect` of `src` at the clip-space `corners`, in `viewport` (x, y, w, h) of `target`.
@@ -6580,6 +6715,9 @@ impl Running {
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             }));
+            if let Some(blit) = self.depth_blit.as_mut() {
+                blit.invalidate();
+            }
         }
         let held = self.held.as_ref().expect("made above");
         encoder.copy_texture_to_texture(frame.as_image_copy(), held.as_image_copy(), size);

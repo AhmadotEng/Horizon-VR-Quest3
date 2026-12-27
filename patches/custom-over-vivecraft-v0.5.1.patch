@@ -424,7 +424,7 @@ index ad79937d5c..cfe1feab08 100644
  }
  
 diff --git a/crates/horizon-client-render/src/gfx/view_sections.rs b/crates/horizon-client-render/src/gfx/view_sections.rs
-index 0c08790e1d..2b0df4fdd3 100644
+index 0c08790e1d..9f72b41289 100644
 --- a/crates/horizon-client-render/src/gfx/view_sections.rs
 +++ b/crates/horizon-client-render/src/gfx/view_sections.rs
 @@ -7,11 +7,11 @@
@@ -575,7 +575,7 @@ index 0c08790e1d..2b0df4fdd3 100644
      for v in out.iter_mut() {
          v.origin = resident::origin(v.key, sections.min_y(), frame_camera)
              .as_vec3()
-@@ -138,6 +183,40 @@ fn view_sections<T>(
+@@ -138,6 +183,47 @@ fn view_sections<T>(
      }
  }
  
@@ -613,10 +613,17 @@ index 0c08790e1d..2b0df4fdd3 100644
 +    super::camera_section(a, min_y) == super::camera_section(b, min_y)
 +}
 +
++/// Whether VR eyes cull the solid quads turned away from each eye (`HORIZON_VR_EYE_SIDES=0`
++/// draws every face, for A/B checks).
++fn eye_sides_enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("HORIZON_VR_EYE_SIDES").as_deref() != Ok("0"))
++}
++
  impl Renderer {
      /// The last frame's world views' section draws, all of them together (its own:
      /// `section_draws`).
-@@ -178,18 +257,20 @@ impl Renderer {
+@@ -178,18 +264,20 @@ impl Renderer {
              .flatten()
              .filter_map(|(v, id)| v.map(|v| (v, id)));
          #[cfg(feature = "vr")]
@@ -649,7 +656,7 @@ index 0c08790e1d..2b0df4fdd3 100644
              }
          }
          sections.asked = true;
-@@ -217,9 +298,9 @@ impl Renderer {
+@@ -217,9 +305,9 @@ impl Renderer {
          radius: i32,
      ) {
          let sections = &mut self.world_views.sections;
@@ -661,11 +668,13 @@ index 0c08790e1d..2b0df4fdd3 100644
          #[cfg(not(feature = "vr"))]
          let keep = false;
          if frame.title && sections.asked && !keep {
-@@ -233,11 +314,55 @@ impl Renderer {
+@@ -233,11 +321,57 @@ impl Renderer {
          }
          sections.asked = false;
          let views = sections.views.views();
-+        let sides = self.sides_on;
++        // Eye views cull the solid quads turned away from each eye; `HORIZON_VR_EYE_SIDES=0`
++        // pushes every face instead (one draw per section), for A/B checks.
++        let sides = self.sides_on && eye_sides_enabled();
 +        // The window camera's occlusion graph: searched from the camera's section. An eye in
 +        // that same section can read its reach (the graph is per section, not per position);
 +        // an eye in another section (crouched or room-scale away from the body camera) lists
@@ -718,7 +727,7 @@ index 0c08790e1d..2b0df4fdd3 100644
              }
          }
          let visible = std::mem::take(&mut self.world_views.sections.visible);
-@@ -328,4 +453,125 @@ mod tests {
+@@ -328,4 +462,125 @@ mod tests {
          assert_eq!(keys, [(0, 10, 2), (0, 10, 1)]);
          assert_eq!(out[0].origin, [-8.0, -8.0, 132.0]);
      }
@@ -2174,8 +2183,55 @@ index 4609f23849..efce32a142 100644
      assert_eq!(visor_click_hand([true; 2], [false, true]), None);
      assert_eq!(visor_click_hand([true, false], [true; 2]), None);
  }
+diff --git a/crates/horizon-client/src/game/world/world_update.rs b/crates/horizon-client/src/game/world/world_update.rs
+index 3b24b71c52..a2c16de5e6 100644
+--- a/crates/horizon-client/src/game/world/world_update.rs
++++ b/crates/horizon-client/src/game/world/world_update.rs
+@@ -163,12 +163,18 @@ impl Game<'_> {
+             self.clear_lod();
+             self.all_sections_changed();
+         }
+-        horizon_client::spans::time("prepare_lod", || self.prepare_lod());
++        // Far terrain's LOD tiles are drawn by the window camera's world pass, which the renderer
++        // skips while active VR draws the world through the headset's eyes (`panel_clear_wanted`):
++        // skip the far-terrain preparation, updates and uploads then too, and their workers.
++        let vr_skips_lods = horizon_vr::panel_clear_wanted();
++        if !vr_skips_lods {
++            horizon_client::spans::time("prepare_lod", || self.prepare_lod());
++        }
+         // The columns the single-player server changed in bulk without sending them, which far terrain still drew
+         // as this window last saw them: summarized again (taken every tick, far terrain on or off, so none waits).
+         if self.remote.is_some() {
+             let changed = horizon_client::lan::handoff::take_changed();
+-            if let Some(lod) = &mut self.lod {
++            if !vr_skips_lods && let Some(lod) = &mut self.lod {
+                 for chunk in changed {
+                     let column = (chunk.x, chunk.z);
+                     if self.world.chunks.contains_key(&column) {
+@@ -259,7 +265,9 @@ impl Game<'_> {
+         for chunk in &unloaded {
+             self.world.modified.unloaded(&(chunk.x, chunk.z));
+         }
+-        if let Some(lod) = &mut self.lod {
++        if !vr_skips_lods
++            && let Some(lod) = &mut self.lod
++        {
+             self.lod_observe
+                 .extend(uploads.iter().map(|(key, _)| (key.0, key.2)));
+             for chunk in &unloaded {
+@@ -420,7 +428,9 @@ impl Game<'_> {
+             renderer.set_terrain_loading(
+                 arriving || (meshing && self.view_arrival.recent(now)) || sampling,
+             );
+-            if let (Some(lod), Some(player)) = (&mut self.lod, &self.player) {
++            if !vr_skips_lods
++                && let (Some(lod), Some(player)) = (&mut self.lod, &self.player)
++            {
+                 let lod_distance =
+                     horizon_client::graphics::lod_distance_capped(far_distance, &renderer.info);
+                 lod.set_near_loading(self.streaming.terrain_loading());
 diff --git a/crates/horizon-vr/src/lib.rs b/crates/horizon-vr/src/lib.rs
-index cc8ef5f61a..8b1290ffda 100644
+index cc8ef5f61a..5d953b4ef7 100644
 --- a/crates/horizon-vr/src/lib.rs
 +++ b/crates/horizon-vr/src/lib.rs
 @@ -171,6 +171,222 @@ struct Running {
@@ -2450,7 +2506,220 @@ index cc8ef5f61a..8b1290ffda 100644
          // `triggerHapticPulseClick` (`HapticFeedback.UI_CLICK`).
          for (hand, click) in sky.take_haptic_clicks().into_iter().enumerate() {
              if click {
-@@ -3768,10 +4012,20 @@ impl RoomState {
+@@ -3139,6 +3383,9 @@ pub fn eye_drawn(
+                 | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+             view_formats: &[],
+         }));
++        if let Some(blit) = run.depth_blit.as_mut() {
++            blit.invalidate();
++        }
+     }
+     let held = held.as_ref().expect("made above");
+     encoder.copy_texture_to_texture(color.as_image_copy(), held.as_image_copy(), color.size());
+@@ -3432,6 +3679,19 @@ struct PanelBlit {
+     format: wgpu::TextureFormat,
+     pipeline: wgpu::RenderPipeline,
+     layout: wgpu::BindGroupLayout,
++    /// Per-call resources reused by `draw_cached` (indexed by the caller's slot): a uniform
++    /// buffer each, the bind group over the source picture and the target view. `generation`
++    /// is bumped by `invalidate` when the source or target pictures are replaced, rebuilding
++    /// them on next use.
++    slots: Vec<BlitSlot>,
++    generation: u64,
++}
++
++struct BlitSlot {
++    uniform: wgpu::Buffer,
++    bind: Option<wgpu::BindGroup>,
++    target: Option<wgpu::TextureView>,
++    made_at: u64,
+ }
+ 
+ impl Running {
+@@ -3450,7 +3710,6 @@ impl Running {
+         if self.depth_blit.as_ref().is_none_or(|b| b.format != target.format()) {
+             self.depth_blit = Some(PanelBlit::new(device, target.format(), true));
+         }
+-        let blit = self.depth_blit.as_ref().expect("made above");
+         let (room, cam) = (self.room, self.eye_cameras[eye]);
+         let clip = |centre: glam::Vec3, turn: glam::Quat, w: f32, h: f32| {
+             [(-0.5, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)].map(|(x, y)| {
+@@ -3460,11 +3719,30 @@ impl Running {
+         };
+         let viewport = [0.0, 0.0, target.width() as f32, target.height() as f32];
+         let light = |of| overlay_light(of).map_or([1.0; 3], |l| light_factor(l, target.format()));
+-        if let Some(held) = self.held.as_ref() {
++        // A slot per draw in this frame: both eyes' calls share one command encoder and each
++        // needs its own uniform contents.
++        let mut slot = eye * 32;
++        if let Some(held) = self.held.clone() {
+             let panel = GUI.lock().unwrap_or_else(|e| e.into_inner()).panel;
+             for (c, t, w, h, rect, of) in panel_specs([held.width(), held.height()], panel, hud_shown()) {
+                 if matches!(of, Lit::Depth(_)) {
+-                    blit.draw(device, encoder, held, &target, viewport, clip(c, t, w, h), rect, Some(depth), light(of));
++                    let corners = clip(c, t, w, h);
++                    if let Some(blit) = self.depth_blit.as_mut() {
++                        blit.draw_cached(
++                            device,
++                            queue,
++                            encoder,
++                            &held,
++                            &target,
++                            viewport,
++                            corners,
++                            rect,
++                            Some(depth),
++                            light(of),
++                            slot,
++                        );
++                    }
++                    slot += 1;
+                 }
+             }
+         }
+@@ -3497,21 +3775,43 @@ impl Running {
+                         view_formats: &[],
+                     });
+                     self.button_textures.push((b.id.clone(), (u64::MAX, false), texture));
++                    if let Some(blit) = self.depth_blit.as_mut() {
++                        blit.invalidate();
++                    }
+                     self.button_textures.len() - 1
+                 }
+             };
+-            let (_, held, texture) = &mut self.button_textures[k];
+-            if *held != (generation, hovered) {
+-                queue.write_texture(
+-                    texture.as_image_copy(),
+-                    &pixels,
+-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
+-                    wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
++            let texture = {
++                let (_, held, texture) = &mut self.button_textures[k];
++                if *held != (generation, hovered) {
++                    queue.write_texture(
++                        texture.as_image_copy(),
++                        &pixels,
++                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
++                        wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
++                    );
++                    *held = (generation, hovered);
++                }
++                texture.clone()
++            };
++            let rect = [0, 0, px as i32, px as i32];
++            let corners = clip(b.pos, b.rot, b.width, b.width);
++            if let Some(blit) = self.depth_blit.as_mut() {
++                blit.draw_cached(
++                    device,
++                    queue,
++                    encoder,
++                    &texture,
++                    &target,
++                    viewport,
++                    corners,
++                    rect,
++                    Some(depth),
++                    light(Lit::Depth(overlay_options::Overlay::Piece(b.piece))),
++                    slot,
+                 );
+-                *held = (generation, hovered);
+             }
+-            let rect = [0, 0, px as i32, px as i32];
+-            blit.draw(device, encoder, texture, &target, viewport, clip(b.pos, b.rot, b.width, b.width), rect, Some(depth), light(Lit::Depth(overlay_options::Overlay::Piece(b.piece))));
++            slot += 1;
+         }
+     }
+ }
+@@ -3589,7 +3889,86 @@ impl PanelBlit {
+             multiview_mask: None,
+             cache: None,
+         });
+-        Self { format, pipeline, layout }
++        Self { format, pipeline, layout, slots: Vec::new(), generation: 0 }
++    }
++
++    /// The cached source views, bind groups and target views must be rebuilt (a source or
++    /// target picture was replaced).
++    fn invalidate(&mut self) {
++        self.generation = self.generation.wrapping_add(1);
++    }
++
++    /// `draw` through cached per-slot resources: the uniform buffer is updated in place and
++    /// the source view, bind group and target view are made once per generation. `slot`
++    /// distinguishes simultaneous draws in one command encoder (each has its own uniform).
++    #[allow(clippy::too_many_arguments)]
++    fn draw_cached(
++        &mut self,
++        device: &wgpu::Device,
++        queue: &wgpu::Queue,
++        encoder: &mut wgpu::CommandEncoder,
++        src: &wgpu::Texture,
++        target: &wgpu::Texture,
++        viewport: [f32; 4],
++        corners: [glam::Vec4; 4],
++        rect: [i32; 4],
++        depth: Option<&wgpu::TextureView>,
++        light: [f32; 3],
++        slot: usize,
++    ) {
++        while self.slots.len() <= slot {
++            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
++                label: Some("Horizon VR mirror panel"),
++                size: 96,
++                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++                mapped_at_creation: false,
++            });
++            self.slots.push(BlitSlot { uniform, bind: None, target: None, made_at: u64::MAX });
++        }
++        let mut data = [0f32; 24];
++        for (k, c) in corners.iter().enumerate() {
++            data[k * 4..k * 4 + 4].copy_from_slice(&c.to_array());
++        }
++        data[16..20].copy_from_slice(&rect.map(|v| v as f32));
++        data[20..23].copy_from_slice(&light);
++        let generation = self.generation;
++        let Self { layout, pipeline, slots, .. } = self;
++        let s = &mut slots[slot];
++        queue.write_buffer(&s.uniform, 0, bytemuck::cast_slice(&data));
++        if s.bind.is_none() || s.made_at != generation {
++            let src_view = src.create_view(&Default::default());
++            s.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: Some("Horizon VR mirror panel"),
++                layout,
++                entries: &[
++                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
++                    wgpu::BindGroupEntry { binding: 1, resource: s.uniform.as_entire_binding() },
++                ],
++            }));
++            s.target = Some(target.create_view(&Default::default()));
++            s.made_at = generation;
++        }
++        let target_view = s.target.as_ref().expect("made above");
++        let bind = s.bind.as_ref().expect("made above");
++        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++            label: Some("Horizon VR mirror panel"),
++            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                view: target_view,
++                resolve_target: None,
++                depth_slice: None,
++                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
++            })],
++            depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
++                view,
++                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
++                stencil_ops: None,
++            }),
++            ..Default::default()
++        });
++        pass.set_pipeline(pipeline);
++        pass.set_bind_group(0, bind, &[]);
++        pass.set_viewport(viewport[0], viewport[1], viewport[2], viewport[3], 0.0, 1.0);
++        pass.draw(0..6, 0..1);
+     }
+ 
+     /// Draws `rect` of `src` at the clip-space `corners`, in `viewport` (x, y, w, h) of `target`.
+@@ -3768,10 +4147,20 @@ impl RoomState {
      fn now(&self) -> Room {
          let t = (self.at.elapsed().as_secs_f64() / 0.05).clamp(0.0, 1.0);
          let lerp = |a: f64, b: f64| a + (b - a) * t;
@@ -2473,7 +2742,7 @@ index cc8ef5f61a..8b1290ffda 100644
              scale: lerp(f64::from(self.from.scale), f64::from(self.to.scale)) as f32,
          }
      }
-@@ -4075,6 +4329,7 @@ impl Running {
+@@ -4075,6 +4464,7 @@ impl Running {
                  .end(open.time, xr::EnvironmentBlendMode::OPAQUE, &[])
                  .map_err(|e| e.to_string());
          }
@@ -2481,7 +2750,7 @@ index cc8ef5f61a..8b1290ffda 100644
          let mut encoder = device.create_command_encoder(&Default::default());
          let mut indices = [0u32; 2];
          for k in 0..2 {
-@@ -4092,11 +4347,23 @@ impl Running {
+@@ -4092,11 +4482,23 @@ impl Running {
                  .swapchain
                  .wait_image(xr::Duration::INFINITE)
                  .map_err(|e| e.to_string())?;
@@ -2510,6 +2779,16 @@ index cc8ef5f61a..8b1290ffda 100644
          }
          queue.submit([encoder.finish()]);
          for chain in self.eye_chains.iter_mut().flatten() {
+@@ -6313,6 +6715,9 @@ impl Running {
+                     | wgpu::TextureUsages::TEXTURE_BINDING,
+                 view_formats: &[],
+             }));
++            if let Some(blit) = self.depth_blit.as_mut() {
++                blit.invalidate();
++            }
+         }
+         let held = self.held.as_ref().expect("made above");
+         encoder.copy_texture_to_texture(frame.as_image_copy(), held.as_image_copy(), size);
 diff --git a/crates/horizon-vr/src/menu_scene.rs b/crates/horizon-vr/src/menu_scene.rs
 index eebeb1783c..526367d16a 100644
 --- a/crates/horizon-vr/src/menu_scene.rs
