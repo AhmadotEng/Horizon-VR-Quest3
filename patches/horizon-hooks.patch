@@ -8215,7 +8215,7 @@ index 026382e953..ca498a87b4 100644
 +    (state, [false; 2])
 +}
 diff --git a/crates/horizon-client/src/game/interface/pad_menu.rs b/crates/horizon-client/src/game/interface/pad_menu.rs
-index df497fd3ec..a6a8f52f5c 100644
+index df497fd3ec..f923f00336 100644
 --- a/crates/horizon-client/src/game/interface/pad_menu.rs
 +++ b/crates/horizon-client/src/game/interface/pad_menu.rs
 @@ -33,6 +33,10 @@ use horizon_client::{
@@ -8704,7 +8704,7 @@ index df497fd3ec..a6a8f52f5c 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2489,3 +2855,262 @@ mod tests {
+@@ -2489,3 +2855,273 @@ mod tests {
          assert!(!field_at(&[], (5.0, 5.0)));
      }
  }
@@ -8953,7 +8953,18 @@ index df497fd3ec..a6a8f52f5c 100644
 +                        self.pad.menu.osk = None;
 +                    }
 +                }
-+                self.pad_pointer_button(event_loop, right, now[k]);
++                if vr_visor_keyboard() && pad.is_some_and(|p| p.right_stick) {
++                    let in_keys = self.keys.held(Action::Sneak);
++                    self.keys.insert(KeyCode::ShiftLeft);
++                    self.pad_with_modifier(KeyCode::ShiftLeft, |game| {
++                        game.pad_pointer_button(event_loop, right, now[k]);
++                    });
++                    if !in_keys {
++                        self.keys.remove(&KeyCode::ShiftLeft);
++                    }
++                } else {
++                    self.pad_pointer_button(event_loop, right, now[k]);
++                }
 +                // The trigger on a text field (world name, search boxes) opens the
 +                // on-screen keyboard, as the pad's A does: the controllers have no keys.
 +                if !right

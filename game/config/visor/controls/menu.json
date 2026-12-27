@@ -488,7 +488,7 @@
           },
           "shift": {
             "key_modifier": "OFF",
-            "path": "button.thumbstick.right"
+            "path": "button.grip.left"
           }
         }
       },
