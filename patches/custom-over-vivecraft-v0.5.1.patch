@@ -1,5 +1,5 @@
 diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
-index 1522c52dfd..bb7f520d6f 100644
+index 1522c52dfd..a287edc114 100644
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
 @@ -7758,8 +7758,13 @@ impl Renderer {
@@ -16,7 +16,43 @@ index 1522c52dfd..bb7f520d6f 100644
              && !pack_terrain
              && shadow_view.is_none()
              && mirror_plane.is_none()
-@@ -8068,6 +8073,7 @@ impl Renderer {
+@@ -7826,7 +7831,12 @@ impl Renderer {
+             .extend(self.lod_leaving.iter().map(|&((x, _, z), _)| (x, z)));
+         let leaving = &self.lod_leaving_scratch;
+         let mut visible = std::mem::take(&mut self.visible);
++        let mut visible_lods = std::mem::take(&mut self.visible_lods);
+         visible.clear();
++        visible_lods.clear();
++        // Active VR draws only the headset's eyes (`skip_desktop_world`): the window camera's
++        // walk and distant tiles are not drawn, so they are not walked this frame.
++        if !skip_desktop_world {
+         crate::spans::time("visibility", || {
+             // GPU culling draws the solid quads of the near whole sections it has records of:
+             // within the render distance the walk lists only those with translucent quads,
+@@ -7849,12 +7859,10 @@ impl Renderer {
+             !gpu_frame || self.occlusion.generation() == graph_given,
+             "the walk reads the graph GPU culling was given"
+         );
+-        let now = std::time::Instant::now();
+-        let mut visible_lods = std::mem::take(&mut self.visible_lods);
+-        visible_lods.clear();
+         if frame.title {
+             visible.clear();
+         } else {
++            let now = std::time::Instant::now();
+             visible_lods.extend(
+                 self.lods
+                     .iter()
+@@ -7862,6 +7870,8 @@ impl Renderer {
+             );
+             visible_lods.sort_unstable_by_key(|v| (v.distance, v.key));
+         }
++        }
++        let now = std::time::Instant::now();
+         let mut shadow_visible = std::mem::take(&mut self.shadow_visible);
+         shadow_visible.clear();
+         if let Some(v) = &shadow_view {
+@@ -8068,6 +8078,7 @@ impl Renderer {
              .filter(|c| {
                  self.cull_on
                      && !frame.title
@@ -24,7 +60,7 @@ index 1522c52dfd..bb7f520d6f 100644
                      && !pack_terrain
                      && self.multi_draw
                      // Occlusion is found from the camera, not the mirror's eye.
-@@ -8104,10 +8110,16 @@ impl Renderer {
+@@ -8104,10 +8115,16 @@ impl Renderer {
          // (`gpu_fading`), those without a record and those past the distance (far terrain's
          // cutout, and columns leaving).
          let from = resident::camera_column(camera);
@@ -42,7 +78,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let s = self.sections.get(v.slot);
              if gpu_frame
                  && s.gpu_draws_solid(crate::streaming::in_view_distance(
-@@ -8178,7 +8190,7 @@ impl Renderer {
+@@ -8178,7 +8195,7 @@ impl Renderer {
          }
          // Distant terrain tiles are occlusion tested as sections are, with their meshes'
          // bounds, but for those fading or with a stand-in (`lod::Tile::cull_bounds`).
@@ -51,7 +87,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let tile = &self.lods[&v.key];
              let s = tile.drawn();
              let index = visible.len() + i;
-@@ -8270,7 +8282,7 @@ impl Renderer {
+@@ -8270,7 +8287,7 @@ impl Renderer {
          let count = visible.len() + visible_lods.len();
          let budget = (count / 8).max(15).min(count);
          self.translucency_cursor %= count.max(1);
@@ -60,7 +96,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let s = self.sections.get_mut(v.slot);
              if let Some((index_page, index_start)) = s.sorted_indices {
                  let nearby = (v.key.0 - camera_section.0).abs() <= 2
-@@ -8312,7 +8324,7 @@ impl Renderer {
+@@ -8312,7 +8329,7 @@ impl Renderer {
          // Sections went back to front (`visible` is sorted by distance, then
          // key): tiles' water only needs sorting in when there is some.
          let section_translucent = self.translucent_draws.len();
@@ -69,7 +105,17 @@ index 1522c52dfd..bb7f520d6f 100644
              let instance = visible.len() + i;
              let tile = self.lods.get_mut(&v.key).expect("visible resident tile");
              let s = tile.drawn_mut();
-@@ -9261,12 +9273,16 @@ impl Renderer {
+@@ -9095,6 +9112,9 @@ impl Renderer {
+                 &self.globals,
+             );
+         }
++        // Flat draws also cover the world views' sections: in active VR the window camera's
++        // walk lists nothing, yet the eyes' views still draw flat.
++        let listed = listed + self.world_views.sections.sections().count();
+         let flat_frame = match &mut self.flat {
+             Some(flat)
+                 if self.flat_on
+@@ -9261,12 +9281,16 @@ impl Renderer {
                  .as_ref()
                  .and_then(|p| p.1.as_ref())
                  .is_some_and(|p| p.has_weather());
@@ -92,7 +138,7 @@ index 1522c52dfd..bb7f520d6f 100644
          let (world_view, world_depth) = match &scaled {
              Some((color, depth)) => (color, depth),
              None => (&view_target, &self.depth),
-@@ -9277,14 +9293,15 @@ impl Renderer {
+@@ -9277,14 +9301,15 @@ impl Renderer {
          // The hand draws at the end of the world pass, after a depth reset, when nothing runs
          // between them (a scaled world's post pass, HDR's world copy, a native mod's
          // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
@@ -110,7 +156,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let size = self
                  .world_post
                  .size()
-@@ -9323,7 +9340,7 @@ impl Renderer {
+@@ -9323,7 +9348,7 @@ impl Renderer {
                      [water_mask_quads > 0, cloud_quads > 0],
                  );
          }
@@ -119,7 +165,7 @@ index 1522c52dfd..bb7f520d6f 100644
          let cull = self.cull.as_ref().filter(|_| culling && solid_draws > 0);
          let pack_sky_clear = pack_draws_sky
              .then(|| self.pack_post.as_ref().and_then(|p| p.1.as_ref()))
-@@ -9373,6 +9390,7 @@ impl Renderer {
+@@ -9373,6 +9398,7 @@ impl Renderer {
          }
          // One of Horizon's own packs: its shadow passes, from the shadow camera's lists.
          if !frame.title
@@ -127,7 +173,7 @@ index 1522c52dfd..bb7f520d6f 100644
              && let Some(native) = &mut self.external
          {
              let lists = shadow_view.is_some().then(|| external::ShadowLists {
-@@ -9460,7 +9478,7 @@ impl Renderer {
+@@ -9460,7 +9486,7 @@ impl Renderer {
                  copy.before_world(&self.device, &mut encoder, scene.as_ref());
              }
          }
@@ -136,7 +182,7 @@ index 1522c52dfd..bb7f520d6f 100644
              native.draw_sky_pass(external::SkyPass {
                  device: &self.device,
                  encoder: &mut encoder,
-@@ -9475,7 +9493,7 @@ impl Renderer {
+@@ -9475,7 +9501,7 @@ impl Renderer {
          // camera mirrored about the water plane sees it, into a half-resolution target the
          // material stage samples as `reflection`.
          let mut reflection = None;
@@ -145,7 +191,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let world = self
                  .world_post
                  .size()
-@@ -9585,7 +9603,7 @@ impl Renderer {
+@@ -9585,7 +9611,7 @@ impl Renderer {
          }
          // One of Horizon's own packs: the mirror its material reads, and its copies of the world
          // before translucent terrain and its surface target, the size of this frame's targets.
@@ -154,7 +200,7 @@ index 1522c52dfd..bb7f520d6f 100644
              native.prepare_world_targets(external::WorldTargets {
                  device: &self.device,
                  encoder: &mut encoder,
-@@ -9642,11 +9660,11 @@ impl Renderer {
+@@ -9642,11 +9668,11 @@ impl Renderer {
                  .page_buffers()
                  .all(|(page, _)| page < visbuffer::MAX_PAGES)
              && self.visbuf.is_some();
@@ -168,7 +214,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let attachments = [Some(wgpu::RenderPassColorAttachment {
                  view: world_view,
                  resolve_target: None,
-@@ -10753,11 +10771,55 @@ impl Renderer {
+@@ -10753,11 +10779,55 @@ impl Renderer {
          #[cfg(feature = "vr")]
          {
              self.eye_packs.frame = None;
@@ -225,7 +271,7 @@ index 1522c52dfd..bb7f520d6f 100644
              let size = self.world_post.size().unwrap_or([1, 1]);
              let weather = match &self.hud.atlas_texture {
                  Some(atlas) if pack_draws_weather => self
-@@ -10995,9 +11057,11 @@ impl Renderer {
+@@ -10995,9 +11065,11 @@ impl Renderer {
                  },
              });
          } else {
@@ -239,7 +285,18 @@ index 1522c52dfd..bb7f520d6f 100644
          }
          // A 0.2 pack in SDR: its picture finishes on 8 bits before the hand, the camera overlays
          // and the HUD draw over it (`overlay_format`).
-@@ -11139,7 +11203,12 @@ impl Renderer {
+@@ -11100,7 +11172,9 @@ impl Renderer {
+                 self.readback.draw_onto(&self.device, &mut encoder, image, window);
+             }
+             #[cfg(feature = "vr")]
+-            horizon_vr::mirror(&self.device, &self.queue, &mut encoder, image, window);
++            crate::spans::time("vr_mirror", || {
++                horizon_vr::mirror(&self.device, &self.queue, &mut encoder, image, window)
++            });
+         }
+         // With frame generation on a window, its real frame.
+         let shown = surface_frame.as_ref().map(|f| &f.texture);
+@@ -11139,7 +11213,12 @@ impl Renderer {
          // Frame generation presents its own frames (`frame_gen.present` below).
          // A `screenshot-sequence` frame is submitted here, so it can wait for it to
          // finish.
@@ -253,18 +310,18 @@ index 1522c52dfd..bb7f520d6f 100644
              && frame.pack.frame_timing.is_none()
              && fg_frames.is_none()
              && hdr_readback.is_none()
-@@ -11194,6 +11263,10 @@ impl Renderer {
+@@ -11194,6 +11273,10 @@ impl Renderer {
              self.first_frame = FirstFrame::Drawn;
          }
          let submission = crate::spans::time("submit", || self.queue.submit([commands]));
 +        #[cfg(feature = "vr")]
 +        if vr_open {
-+            horizon_vr::end_frame(&self.device, &self.queue);
++            crate::spans::time("vr_end_frame", || horizon_vr::end_frame(&self.device, &self.queue));
 +        }
          if let Some(read) = after.or_else(|| self.after_submit()) {
              read();
          }
-@@ -11205,7 +11278,8 @@ impl Renderer {
+@@ -11205,7 +11288,8 @@ impl Renderer {
          if let Some(timer) = &mut self.own_timing {
              timer.submitted(&self.queue);
          }
@@ -308,8 +365,66 @@ index 72bb4615fe..824dcf3ee3 100644
 +        assert!(tilt_left.x / tilt_left.w > 0.1, "tilting left shifts screen-up point right: {tilt_left}");
 +    }
  }
+diff --git a/crates/horizon-client-render/src/gfx/resident.rs b/crates/horizon-client-render/src/gfx/resident.rs
+index ad79937d5c..cfe1feab08 100644
+--- a/crates/horizon-client-render/src/gfx/resident.rs
++++ b/crates/horizon-client-render/src/gfx/resident.rs
+@@ -419,7 +419,20 @@ impl<T> Resident<T> {
+         beyond: impl Fn(i32, i32) -> bool,
+         out: &mut Vec<Visible>,
+     ) {
+-        self.walk(camera, radius, frustum, reachable, beyond, false, out);
++        self.walk_inner(camera, radius, frustum, reachable, beyond, false, true, out);
++    }
++    /// `visible`, leaving `out` in the order the walk found the sections: callers that
++    /// order their own draws skip sorting every listed section here.
++    pub fn visible_unsorted(
++        &self,
++        camera: DVec3,
++        radius: i32,
++        frustum: &impl Cull,
++        reachable: impl Fn(SectionKey) -> bool,
++        beyond: impl Fn(i32, i32) -> bool,
++        out: &mut Vec<Visible>,
++    ) {
++        self.walk_inner(camera, radius, frustum, reachable, beyond, false, false, out);
+     }
+     /// `visible`, less the sections within the render distance that are not
+     /// marked (`insert_marked`) when `marked_only_near`, in the same order: GPU
+@@ -434,6 +447,20 @@ impl<T> Resident<T> {
+         beyond: impl Fn(i32, i32) -> bool,
+         marked_only_near: bool,
+         out: &mut Vec<Visible>,
++    ) {
++        self.walk_inner(camera, radius, frustum, reachable, beyond, marked_only_near, true, out);
++    }
++    #[allow(clippy::too_many_arguments)]
++    fn walk_inner(
++        &self,
++        camera: DVec3,
++        radius: i32,
++        frustum: &impl Cull,
++        reachable: impl Fn(SectionKey) -> bool,
++        beyond: impl Fn(i32, i32) -> bool,
++        marked_only_near: bool,
++        sort: bool,
++        out: &mut Vec<Visible>,
+     ) {
+         let from = camera_column(camera);
+         for column in &self.columns {
+@@ -506,7 +533,9 @@ impl<T> Resident<T> {
+                 }
+             }
+         }
+-        out.sort_unstable_by_key(|v| (v.distance, v.key));
++        if sort {
++            out.sort_unstable_by_key(|v| (v.distance, v.key));
++        }
+     }
+ }
+ 
 diff --git a/crates/horizon-client-render/src/gfx/view_sections.rs b/crates/horizon-client-render/src/gfx/view_sections.rs
-index 0c08790e1d..876a706dbb 100644
+index 0c08790e1d..2b0df4fdd3 100644
 --- a/crates/horizon-client-render/src/gfx/view_sections.rs
 +++ b/crates/horizon-client-render/src/gfx/view_sections.rs
 @@ -7,11 +7,11 @@
@@ -327,7 +442,7 @@ index 0c08790e1d..876a706dbb 100644
  
  /// This frame's world views, asked once (`Renderer::camera_frustum`, or `render` itself when it
  /// was not called), each one's sections and where its draws are in the frame's list. The lists
-@@ -25,6 +25,9 @@ pub(super) struct Sections {
+@@ -25,9 +25,17 @@ pub(super) struct Sections {
      seen: Option<JoinedFrusta>,
      /// Each view's sections, nearest its camera first, origins relative to the frame's camera.
      visible: [Vec<resident::Visible>; MAX_WORLD_VIEWS],
@@ -337,15 +452,26 @@ index 0c08790e1d..876a706dbb 100644
      /// Each view's draws in `Renderer::draws`: its solid ones from the first, its translucent
      /// ones from the second, to the third.
      pub draws: [[u32; 3]; MAX_WORLD_VIEWS],
-@@ -37,6 +40,7 @@ impl Default for Sections {
++    /// Reused staging for ordering one view's solid draws by arena page (`push_draws`).
++    solid_scratch: Vec<(u32, [u32; 5])>,
++    /// Reused staging for a view's translucent sections farthest first (the eye walk leaves
++    /// its list unsorted; `push_draws` orders the few translucent ones itself).
++    translucent_scratch: Vec<(u32, u64)>,
+ }
+ 
+ impl Default for Sections {
+@@ -37,7 +45,10 @@ impl Default for Sections {
              asked: false,
              seen: None,
              visible: Default::default(),
 +            eyes: [None; MAX_WORLD_VIEWS],
              draws: [[0; 3]; MAX_WORLD_VIEWS],
++            solid_scratch: Vec::new(),
++            translucent_scratch: Vec::new(),
          }
      }
-@@ -81,8 +85,9 @@ impl Sections {
+ }
+@@ -81,8 +92,9 @@ impl Sections {
          marks
      }
      /// Each view's draws, appended to the frame's `draws` and their `pages` (`Sections::draws`):
@@ -357,22 +483,140 @@ index 0c08790e1d..876a706dbb 100644
      pub fn push_draws(
          &mut self,
          resident: &resident::Resident<super::SectionGpu>,
-@@ -90,11 +95,12 @@ impl Sections {
+@@ -90,47 +102,80 @@ impl Sections {
          pages: &mut Vec<(u32, Option<u32>)>,
          mut instance: u32,
      ) {
 -        for (visible, at) in self.visible.iter().zip(&mut self.draws) {
++        let mut solid_scratch = std::mem::take(&mut self.solid_scratch);
++        let mut translucent_scratch = std::mem::take(&mut self.translucent_scratch);
 +        let (visible, eyes, at) = (&self.visible, &self.eyes, &mut self.draws);
 +        for ((visible, eye), at) in visible.iter().zip(eyes).zip(at) {
              let solid = draws.len() as u32;
++            solid_scratch.clear();
              for (i, v) in visible.iter().enumerate() {
                  let s = resident.get(v.slot);
 -                s.sides.every(Quads::All, |first, quads| {
 +                facing_runs_from(&s.sides, *eye, None, v.origin, Quads::All, |first, quads| {
                      let base = s.solid_base() + first * 4;
-                     draws.push([quads * 6, 1, 0, base, instance + i as u32]);
-                     pages.push((s.page, None));
-@@ -178,18 +184,20 @@ impl Renderer {
+-                    draws.push([quads * 6, 1, 0, base, instance + i as u32]);
+-                    pages.push((s.page, None));
++                    solid_scratch.push((s.page, [quads * 6, 1, 0, base, instance + i as u32]));
+                 });
+             }
++            // Solid draws need no view order: group them by arena page so the pass binds a
++            // handful of pages instead of one per section and flat draws merge same-page
++            // ranges into one call per page.
++            solid_scratch.sort_unstable_by_key(|&(page, _)| page);
++            for (page, draw) in solid_scratch.drain(..) {
++                draws.push(draw);
++                pages.push((page, None));
++            }
++            // The view's list is not sorted by distance: order its translucent sections back
++            // to front here (farthest first, the order the sorted walk used to give).
++            translucent_scratch.clear();
++            translucent_scratch.extend(
++                visible
++                    .iter()
++                    .enumerate()
++                    .filter(|(_, v)| resident.get(v.slot).sorted_indices.is_some())
++                    .map(|(i, v)| (i as u32, v.distance)),
++            );
++            translucent_scratch.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+             let translucent = draws.len() as u32;
+-            for (i, v) in visible.iter().enumerate().rev() {
++            for &(i, _) in &translucent_scratch {
++                let v = &visible[i as usize];
+                 let s = resident.get(v.slot);
+                 if let Some((index_page, index_start)) = s.sorted_indices {
+                     let (page, first) = s.translucent_at;
+-                    let i = instance + i as u32;
+-                    draws.push([s.translucent * 6, 1, index_start as u32, first as u32, i]);
++                    draws.push([s.translucent * 6, 1, index_start as u32, first as u32, instance + i]);
+                     pages.push((page, Some(index_page)));
+                 }
+             }
+             *at = [solid, translucent, draws.len() as u32];
+             instance += visible.len() as u32;
+         }
++        self.solid_scratch = solid_scratch;
++        self.translucent_scratch = translucent_scratch;
+     }
+ }
+ 
+ /// The sections of `sections` that `view` sees within `radius` chunks of its own camera, with its
+-/// own frustum and nothing more, nearest its camera first, into `out`; their origins relative to
+-/// the frame's camera, `frame_camera`. `far`: the frame's far plane.
+-fn view_sections<T>(
++/// own frustum and the `reachable` predicate, into `out`; their origins relative to the frame's
++/// camera, `frame_camera`. `far`: the frame's far plane. `sorted`: nearest its camera first
++/// (`visible`); else the walk's column order (`visible_unsorted`, the VR eyes order their own
++/// draws).
++#[allow(clippy::too_many_arguments)]
++fn view_sections_reach<T>(
+     sections: &resident::Resident<T>,
+     view: &native_render::WorldView,
+     frame_camera: DVec3,
+     far: f32,
+     radius: i32,
++    reachable: impl Fn(SectionKey) -> bool,
++    sorted: bool,
+     out: &mut Vec<resident::Visible>,
+ ) {
+     let own = Frustum {
+         planes: frustum(ViewCamera::new(view, view.camera, far).own_view_proj),
+     };
+-    sections.visible(view.camera, radius, &own, |_| true, |_, _| false, out);
++    if sorted {
++        sections.visible(view.camera, radius, &own, reachable, |_, _| false, out);
++    } else {
++        sections.visible_unsorted(view.camera, radius, &own, reachable, |_, _| false, out);
++    }
+     for v in out.iter_mut() {
+         v.origin = resident::origin(v.key, sections.min_y(), frame_camera)
+             .as_vec3()
+@@ -138,6 +183,40 @@ fn view_sections<T>(
+     }
+ }
+ 
++/// `view_sections_reach` with every section in the frustum listed, nearest first.
++fn view_sections<T>(
++    sections: &resident::Resident<T>,
++    view: &native_render::WorldView,
++    frame_camera: DVec3,
++    far: f32,
++    radius: i32,
++    out: &mut Vec<resident::Visible>,
++) {
++    view_sections_reach(sections, view, frame_camera, far, radius, |_| true, true, out);
++}
++
++/// A VR eye's sections: its own frustum and reach, in the walk's order (its draws are ordered
++/// in `push_draws`).
++#[allow(clippy::too_many_arguments)]
++fn view_sections_eye<T>(
++    sections: &resident::Resident<T>,
++    view: &native_render::WorldView,
++    frame_camera: DVec3,
++    far: f32,
++    radius: i32,
++    reachable: impl Fn(SectionKey) -> bool,
++    out: &mut Vec<resident::Visible>,
++) {
++    view_sections_reach(sections, view, frame_camera, far, radius, reachable, false, out);
++}
++
++/// Whether two eye positions fall in the same 16³ section: the occlusion graph is searched
++/// from the camera's section, so its reach describes what is visible from `<camera>`'s section
++/// alone.
++fn same_section(a: DVec3, b: DVec3, min_y: i32) -> bool {
++    super::camera_section(a, min_y) == super::camera_section(b, min_y)
++}
++
+ impl Renderer {
+     /// The last frame's world views' section draws, all of them together (its own:
+     /// `section_draws`).
+@@ -178,18 +257,20 @@ impl Renderer {
              .flatten()
              .filter_map(|(v, id)| v.map(|v| (v, id)));
          #[cfg(feature = "vr")]
@@ -405,7 +649,7 @@ index 0c08790e1d..876a706dbb 100644
              }
          }
          sections.asked = true;
-@@ -217,9 +225,9 @@ impl Renderer {
+@@ -217,9 +298,9 @@ impl Renderer {
          radius: i32,
      ) {
          let sections = &mut self.world_views.sections;
@@ -417,32 +661,64 @@ index 0c08790e1d..876a706dbb 100644
          #[cfg(not(feature = "vr"))]
          let keep = false;
          if frame.title && sections.asked && !keep {
-@@ -233,10 +241,24 @@ impl Renderer {
+@@ -233,11 +314,55 @@ impl Renderer {
          }
          sections.asked = false;
          let views = sections.views.views();
 +        let sides = self.sides_on;
++        // The window camera's occlusion graph: searched from the camera's section. An eye in
++        // that same section can read its reach (the graph is per section, not per position);
++        // an eye in another section (crouched or room-scale away from the body camera) lists
++        // every section in its frustum, as the graph says nothing about another section.
++        let culling = !frame.title && frame.cave_culling;
++        let occlusion = &self.occlusion;
++        let min_y = self.layout.min_y();
          for (k, out) in sections.visible.iter_mut().enumerate() {
              out.clear();
 +            sections.eyes[k] = None;
              if let Some(view) = views.get(k) {
                  let (camera, far) = (frame.camera, frame.depth_far);
+-                view_sections(&self.sections, view, camera, far, radius, out);
 +                // VR eyes: the solid quads facing each eye are kept (its own pose, not the
 +                // room-following camera's), like the window camera's own sides culling.
-+                // Occlusion is not shared: room-scale/crouching moves the eye from the camera.
 +                // Other views (portals, mirrors) keep every face.
 +                #[cfg(feature = "vr")]
 +                let eye_view = horizon_vr::EYE_IDS.contains(&view.id);
 +                #[cfg(not(feature = "vr"))]
 +                let eye_view = false;
-+                if eye_view && sides {
-+                    let d = view.camera - camera;
-+                    sections.eyes[k] = Some(Vec3::new(d.x as f32, d.y as f32, d.z as f32));
++                if eye_view {
++                    if sides {
++                        let d = view.camera - camera;
++                        sections.eyes[k] = Some(Vec3::new(d.x as f32, d.y as f32, d.z as f32));
++                    }
++                    if culling && same_section(camera, view.camera, min_y) {
++                        view_sections_eye(
++                            &self.sections,
++                            view,
++                            camera,
++                            far,
++                            radius,
++                            |key| occlusion.contains(key),
++                            out,
++                        );
++                    } else {
++                        view_sections_eye(
++                            &self.sections,
++                            view,
++                            camera,
++                            far,
++                            radius,
++                            |_| true,
++                            out,
++                        );
++                    }
++                } else {
++                    view_sections(&self.sections, view, camera, far, radius, out);
 +                }
-                 view_sections(&self.sections, view, camera, far, radius, out);
              }
          }
-@@ -328,4 +350,72 @@ mod tests {
+         let visible = std::mem::take(&mut self.world_views.sections.visible);
+@@ -328,4 +453,125 @@ mod tests {
          assert_eq!(keys, [(0, 10, 2), (0, 10, 1)]);
          assert_eq!(out[0].origin, [-8.0, -8.0, 132.0]);
      }
@@ -513,6 +789,59 @@ index 0c08790e1d..876a706dbb 100644
 +        assert_eq!((draws[1][3], draws[1][4]), (40, 8), "the -X bucket, instance 1");
 +        assert_eq!(quads(sections.draws[2]), [20]);
 +        assert_eq!(draws[2][4], 9);
++    }
++
++    /// A view's solid draws come out grouped by arena page, so the pass binds each page once
++    /// and flat draws merge same-page ranges into one call per page.
++    #[test]
++    fn a_views_solid_draws_are_grouped_by_page() {
++        let mut resident = resident::Resident::default();
++        let mut section = facing_section(20);
++        section.page = 3;
++        resident.insert((0, 10, 1), section);
++        let mut section = facing_section(20);
++        section.page = 1;
++        resident.insert((0, 10, 2), section);
++        let mut section = facing_section(20);
++        section.page = 3;
++        resident.insert((0, 10, 3), section);
++        let visible = |key, slot| resident::Visible { distance: 0, key, slot, origin: [0.0; 3] };
++        let mut sections = Sections::default();
++        sections.visible[0] = vec![visible((0, 10, 1), 0), visible((0, 10, 2), 1), visible((0, 10, 3), 2)];
++        sections.eyes[0] = Some(Vec3::new(30.0, 0.0, 0.0));
++        let (mut draws, mut pages) = (Vec::new(), Vec::new());
++        sections.push_draws(&resident, &mut draws, &mut pages, 5);
++        let [solid, translucent, _] = sections.draws[0];
++        let order: Vec<(u32, u32)> = (solid as usize..translucent as usize)
++            .map(|i| (pages[i].0, draws[i][4]))
++            .collect();
++        assert_eq!(order, [(1, 6), (3, 5), (3, 7)]);
++    }
++
++    /// The window camera's occlusion reach is shared with an eye only while the eye is in the
++    /// camera's own 16³ section; crossing an axis boundary stops sharing it.
++    #[test]
++    fn eye_occlusion_is_shared_only_in_the_cameras_section() {
++        let min_y = -64;
++        let camera = DVec3::new(2.0, 77.0, 3.0);
++        assert!(same_section(camera, DVec3::new(14.9, 79.9, 15.9), min_y));
++        assert!(!same_section(camera, DVec3::new(2.0, 77.0, 16.1), min_y));
++        assert!(!same_section(camera, DVec3::new(2.0, 80.1, 3.0), min_y));
++        assert!(!same_section(camera, DVec3::new(-14.1, 77.0, 3.0), min_y));
++    }
++
++    /// A view walked with the window camera's occlusion reach lists only the sections it keeps.
++    #[test]
++    fn a_view_lists_only_the_sections_the_reach_keeps() {
++        let keys = [(0, 10, 2), (0, 10, 1), (0, 10, 4), (-4, 10, 3)];
++        let mut sections = resident::Resident::default();
++        for &key in &keys {
++            sections.insert(key, ());
++        }
++        let mut out = Vec::new();
++        view_sections_reach(&sections, &north(), DVec3::ZERO, 1000.0, 8, |key| key != (0, 10, 2), true, &mut out);
++        let listed: Vec<SectionKey> = out.iter().map(|v| v.key).collect();
++        assert_eq!(listed, [(0, 10, 1)]);
 +    }
  }
 diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
